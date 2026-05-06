@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+option java_package = "com.linkmonitor.kafka.consumer";
+option java_outer_classname = "LinkEventProto";
+option java_multiple_files = false;
+
+message LinkEvent {
+    string url             = 1;
+    int32  status_code     = 2;
+    int64  response_time_ms = 3;
+    int64  timestamp_ms    = 4;
+    bool   is_up           = 5;
+    string error_message   = 6;
+}
