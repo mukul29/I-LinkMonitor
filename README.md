@@ -1,14 +1,14 @@
 # I-LinkMonitor
 
-A modular event monitoring system built on Apache Kafka.
+A modular event monitoring system built on Apache Kafka. The producer replays TPC-H CSV data as Debezium-style CDC events (inserts and deletes); the consumer reads those events and prints them to the console.
 
 ## Modules
 
 | Module | Description |
 |---|---|
 | `src/modules/kafka` | Kafka broker (Docker, KRaft mode) |
-| `src/modules/kafka-producer` | Java app — produces events to Kafka |
-| `src/modules/kafka-consumer` | Java app — consumes events from Kafka |
+| `src/modules/kafka-producer` | Java app — reads TPC-H CSVs and publishes CDC events to Kafka |
+| `src/modules/kafka-consumer` | Java app — consumes CDC events and prints them to stdout |
 
 ## Prerequisites
 
@@ -30,29 +30,38 @@ Starts a single-node Kafka 3.8.0 broker in KRaft mode (no Zookeeper) on `localho
 ### 2. Build the modules
 
 ```bash
-cd src/modules/kafka-producer && mvn package -q
-cd src/modules/kafka-consumer && mvn package -q
+cd src/modules/kafka-producer && mvn package
+cd src/modules/kafka-consumer && mvn package
 ```
 
-### 3. Run the producer
+### 3. Place TPC-H data
+
+The producer expects delimited CSV files under `data/TPCH/` (relative to the repo root):
+To use a different directory, pass `-DdataDir=<path>` when running the producer.
+
+### 4. Run the producer
 
 ```bash
 cd src/modules/kafka-producer
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
 ```
 
-On first run the producer creates the `link-events` topic with **4 partitions**, then sends a message every 500 ms:
+On first run the producer creates the three topics, then replays every CSV into each topic:
 
 ```
-Created topic 'link-events' with 4 partitions
-Producing to topic 'link-events' — Ctrl+C to stop
+Created topic 'debezium.inds'
+Created topic 'debezium.uccs'
+Created topic 'debezium.fds'
 
-  sent  partition=0  offset=0  key=key-0  value=message-0
-  sent  partition=1  offset=0  key=key-1  value=message-1
+=== Replaying TPC-H tables → 'debezium.inds' ===
+  [  customer] batch    1: 1000 inserts | 0 lagged deletes | 10 same-batch deletes
+  [  lineitem] batch    1: 1000 inserts | 87 lagged deletes | 13 same-batch deletes
   ...
+
+All topics replayed.
 ```
 
-### 4. Run the consumer
+### 5. Run the consumer
 
 In a separate terminal:
 
@@ -61,43 +70,64 @@ cd src/modules/kafka-consumer
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.consumer.Consumer
 ```
 
-The consumer joins group `link-monitor-group`, reads from `earliest`, and prints each record with its partition and offset:
+The consumer joins group `link-monitor-group`, reads from `earliest`, and prints each record:
 
 ```
-Consuming from topic 'link-events' (group=link-monitor-group) — Ctrl+C to stop
+Consuming from [debezium.inds, debezium.uccs, debezium.fds] (group=link-monitor-group) — Ctrl+C to stop
 
-  recv  partition=0  offset=0  key=key-0  value=message-0
-  recv  partition=1  offset=0  key=key-1  value=message-1
-  ...
+[debezium.inds p=0 off=0] key=1
+{"op":"c","before":null,"after":{"c_custkey":"1","c_name":"Customer#000000001",...},"source":{"table":"customer"}}
+
+[debezium.inds p=0 off=1] key=2
+{"op":"d","before":{"c_custkey":"2","c_name":"Customer#000000002",...},"after":null,"source":{"table":"customer"}}
+
+...
 ```
 
-### 5. Stop Kafka
+### 6. Stop Kafka
 
 ```bash
 cd src/modules/kafka
 docker compose down
 ```
 
+## Event format
+
+Each Kafka message value is a JSON object modelled after the Debezium envelope:
+
+| Field | Type | Description |
+|---|---|---|
+| `op` | `"c"` or `"d"` | Operation — `c` = insert, `d` = delete |
+| `before` | object \| null | Row state before the operation |
+| `after` | object \| null | Row state after the operation |
+| `source.table` | string | Source TPC-H table name |
+
+The message key is the first column value of the row (primary key).
+
 ## Topic layout
 
 | Property | Value |
 |---|---|
-| Topic name | `link-events` |
-| Partitions | 4 |
+| Topics | `debezium.inds`, `debezium.uccs`, `debezium.fds` |
+| Partitions | 4 per topic |
 | Replication factor | 1 |
-| Key scheme | `key-{0..3}` (round-robin per partition) |
 | Consumer group | `link-monitor-group` |
+| Delete rate | ~10% of each batch (split between lagged and same-batch deletes) |
 
 ## Project structure
 
 ```
+data/
+└── TPCH/                    # TPC-H CSV input files (not committed)
 src/modules/
 ├── kafka/
 │   └── docker-compose.yml
 ├── kafka-producer/
 │   ├── pom.xml
-│   └── src/main/java/com/linkmonitor/kafka/producer/Producer.java
+│   └── src/main/java/com/linkmonitor/kafka/producer/
+│       └── Producer.java
 └── kafka-consumer/
     ├── pom.xml
-    └── src/main/java/com/linkmonitor/kafka/consumer/Consumer.java
+    └── src/main/java/com/linkmonitor/kafka/consumer/
+        └── Consumer.java
 ```
