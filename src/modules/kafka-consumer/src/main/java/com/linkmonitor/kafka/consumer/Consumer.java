@@ -1,5 +1,7 @@
 package com.linkmonitor.kafka.consumer;
 
+import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
+import com.linkmonitor.kafka.consumer.handler.TopicHandler;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -27,12 +29,24 @@ public class Consumer {
             consumer.subscribe(TOPICS);
             System.out.printf("Consuming from %s (group=%s) — Ctrl+C to stop%n%n", TOPICS, GROUP_ID);
 
-            while (true) {
-                ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
-                records.forEach(r -> System.out.printf(
-                    "[%s p=%d off=%d] key=%s%n%s%n%n",
-                    r.topic(), r.partition(), r.offset(), r.key(), r.value()
-                ));
+            while (!Thread.currentThread().isInterrupted()) {
+
+                ConsumerRecords<String, String> records =
+                        consumer.poll(Duration.ofMillis(500));
+
+                records.forEach(record -> {
+
+                    TopicHandler handler =
+                            HandlerFactory.getHandler(record.topic());
+
+                    if (handler != null) {
+                        handler.handle(record);
+                    } else {
+                        System.out.println(
+                                "No handler found for topic: " + record.topic()
+                        );
+                    }
+                });
             }
         }
     }
