@@ -27,7 +27,7 @@ public class Producer {
 
     // Override via -DdataDir=<path> when invoking mvn exec:java
     private static final String DATA_DIR =
-            System.getProperty("dataDir", "../../../data/WDC");
+            System.getProperty("dataDir", "../../../data/TPCH");
 
     private static final int    BATCH_SIZE       = 1_000;
     private static final double DELETE_RATE      = 0.1;
