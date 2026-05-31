@@ -13,8 +13,8 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Random;
+//import java.util.Map;
+//import java.util.Random;
 
 /** Lazily streams one CSV in fixed-size chunks; carries per-topic DeletePool state. */
 class TableStream implements Closeable {
@@ -28,7 +28,7 @@ class TableStream implements Closeable {
             .build();
 
     final String tableName;
-    final Map<String, Producer.DeletePool> pools = new LinkedHashMap<>();
+//    final Map<String, Producer.DeletePool> pools = new LinkedHashMap<>();
     int batchNum = 0;
 
     private final CSVParser parser;
@@ -42,7 +42,7 @@ class TableStream implements Closeable {
         this.parser = CSVParser.parse(csvPath, StandardCharsets.UTF_8, CSV_FORMAT);
         this.iterator = parser.iterator();
         this.batchSize = batchSize;
-        for (String topic : topics) pools.put(topic, new Producer.DeletePool(new Random(seed)));
+//        for (String topic : topics) pools.put(topic, new Producer.DeletePool(new Random(seed)));
     }
 
     List<CsvRow> nextBatch() {
