@@ -29,8 +29,12 @@ Starts a single-node Kafka 3.8.0 broker in KRaft mode (no Zookeeper) on `localho
 
 ### 2. Build the modules
 
+for producer
 ```bash
 cd src/modules/kafka-producer && mvn package
+```
+for consumer
+```bash
 cd src/modules/kafka-consumer && mvn package
 ```
 
