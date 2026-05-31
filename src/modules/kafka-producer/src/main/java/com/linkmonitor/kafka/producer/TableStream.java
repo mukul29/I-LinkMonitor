@@ -3,6 +3,7 @@ package com.linkmonitor.kafka.producer;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
+import com.linkmonitor.kafka.producer.model.CsvRow;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -44,12 +45,12 @@ class TableStream implements Closeable {
         for (String topic : topics) pools.put(topic, new Producer.DeletePool(new Random(seed)));
     }
 
-    List<Producer.CsvRow> nextBatch() {
-        List<Producer.CsvRow> batch = new ArrayList<>(batchSize);
+    List<CsvRow> nextBatch() {
+        List<CsvRow> batch = new ArrayList<>(batchSize);
         while (iterator.hasNext() && batch.size() < batchSize) {
             CSVRecord rec = iterator.next();
             lineNo++;
-            batch.add(new Producer.CsvRow(lineNo, new LinkedHashMap<>(rec.toMap())));
+            batch.add(new CsvRow(lineNo, new LinkedHashMap<>(rec.toMap())));
         }
         return batch;
     }

@@ -8,6 +8,11 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringSerializer;
 
+import com.linkmonitor.kafka.producer.model.CsvRow;
+
+import com.linkmonitor.kafka.producer.generator.GeneratorFactory;
+import com.linkmonitor.kafka.producer.generator.TopicGenerator;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,11 +43,6 @@ public class Producer {
     // ---------------------------------------------------------------------------
 
     private static final ObjectMapper JSON = new ObjectMapper();
-
-    // ---------------------------------------------------------------------------
-    // Data types
-    // ---------------------------------------------------------------------------
-    record CsvRow(int lineNo, Map<String, String> data) {}
 
     // Sliding-window pool for delete sampling — one instance per (topic × table)
     static class DeletePool {
@@ -235,7 +235,25 @@ public class Producer {
                     if (!batch.isEmpty()) {
                         s.batchNum++;
                         for (String topic : TOPICS) {
-                            flushBatch(producer, topic, s.tableName, batch, s.batchNum, s.pools.get(topic));
+
+                            TopicGenerator generator =
+                                    GeneratorFactory.getGenerator(topic);
+
+                            if (generator != null) {
+
+                                generator.publish(
+                                        producer,
+                                        topic,
+                                        s.tableName,
+                                        batch
+                                );
+
+                            } else {
+
+                                System.out.println(
+                                        "No generator found for topic: " + topic
+                                );
+                            }
                         }
                     }
                     // TODO: evaluate whether we should close the file.
