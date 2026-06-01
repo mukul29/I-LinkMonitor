@@ -1,6 +1,6 @@
 package com.linkmonitor.kafka.producer;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkmonitor.kafka.producer.serialization.InvertedIndexDeltaSerializer;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -22,8 +22,11 @@ public class Producer {
     // ---------------------------------------------------------------------------
     private static final String BOOTSTRAP_SERVERS = "localhost:9092";
 
-    private static final String[] TOPICS = {"debezium.inds", "debezium.uccs", "debezium.fds"};
-    private static final int NUM_PARTITIONS = 4;
+    private static final String TOPIC_UCC_IND = "debezium.ucc_ind";
+    // TODO: FD publishing has a different message shape; skipped for now.
+    private static final String TOPIC_FD = "debezium.fds";
+    private static final String[] TOPICS = {TOPIC_UCC_IND};
+    private static final int NUM_PARTITIONS = 6;
 
     // Override via -DdataDir=<path> when invoking mvn exec:java
     private static final String DATA_DIR =
@@ -36,8 +39,6 @@ public class Producer {
     private static final int    POOL_MAX_ROWS    = 500_000;
     private static final long   SEED             = 42L;
     // ---------------------------------------------------------------------------
-
-    private static final ObjectMapper JSON = new ObjectMapper();
 
     // ---------------------------------------------------------------------------
     // Data types
@@ -98,37 +99,15 @@ public class Producer {
     }
 
     // ---------------------------------------------------------------------------
-    // Debezium-format event builders
+    // Batch flush — sample deletes once, aggregate (value, column) signed deltas,
+    // emit one InvertedIndexDelta per distinct value to TOPIC_UCC_IND.
     // ---------------------------------------------------------------------------
-    private static Map<String, Object> insertEvent(String tableName, Map<String, String> row) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("op", "c");
-        e.put("before", null);
-        e.put("after", row);
-        e.put("source", Map.of("table", tableName));
-        return e;
-    }
-
-    private static Map<String, Object> deleteEvent(String tableName, Map<String, String> row) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("op", "d");
-        e.put("before", row);
-        e.put("after", null);
-        e.put("source", Map.of("table", tableName));
-        return e;
-    }
-
-    // ---------------------------------------------------------------------------
-    // Batch flush
-    // ---------------------------------------------------------------------------
-    // TODO: currently the same data is flushed to all the topics. This needs to be updated
     private static void flushBatch(
-            KafkaProducer<String, String> producer,
-            String topic,
-            String tableName,
-            List<CsvRow> batch,
-            int batchNum,
-            DeletePool pool) throws Exception {
+            KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer,
+            TableStream s,
+            List<CsvRow> batch) throws Exception {
+
+        DeletePool pool = s.pool;
 
         int nDeletes = (int) (batch.size() * DELETE_RATE);
         int nSame    = (int) (nDeletes * SAME_BATCH_FRAC);
@@ -142,25 +121,49 @@ public class Producer {
 
         pool.add(batch);
 
-        for (CsvRow r : batch) {
-            String key = r.data().values().iterator().next();
-            producer.send(new ProducerRecord<>(topic, key,
-                    JSON.writeValueAsString(insertEvent(tableName, r.data()))));
-        }
-        for (CsvRow r : laggedDeletes) {
-            String key = r.data().values().iterator().next();
-            producer.send(new ProducerRecord<>(topic, key,
-                    JSON.writeValueAsString(deleteEvent(tableName, r.data()))));
-        }
-        for (CsvRow r : sameBatchDeletes) {
-            String key = r.data().values().iterator().next();
-            producer.send(new ProducerRecord<>(topic, key,
-                    JSON.writeValueAsString(deleteEvent(tableName, r.data()))));
+        // value -> (column_id -> signed count). Rows in sameBatchDeletes contribute
+        // -1 in addition to the +1 they got via `batch`, naturally cancelling out.
+        Map<String, Map<Integer, Integer>> deltas = new LinkedHashMap<>();
+        for (CsvRow r : batch)            contribute(deltas, r, s.columnIds, +1);
+        for (CsvRow r : laggedDeletes)    contribute(deltas, r, s.columnIds, -1);
+        for (CsvRow r : sameBatchDeletes) contribute(deltas, r, s.columnIds, -1);
+
+        int sent = 0;
+        for (Map.Entry<String, Map<Integer, Integer>> e : deltas.entrySet()) {
+            Map<Integer, Integer> nonZero = new LinkedHashMap<>();
+            for (Map.Entry<Integer, Integer> c : e.getValue().entrySet()) {
+                if (c.getValue() != 0) nonZero.put(c.getKey(), c.getValue());
+            }
+            if (nonZero.isEmpty()) continue;
+
+            LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
+                    .setValue(e.getKey())
+                    .setFileId(s.fileId)
+                    .putAllColumnDeltas(nonZero)
+                    .build();
+            producer.send(new ProducerRecord<>(TOPIC_UCC_IND, e.getKey(), msg));
+            sent++;
         }
 
+        // TODO: emit row-oriented events to TOPIC_FD here once the FD payload shape is finalized.
+
         producer.flush();
-        System.out.printf("  [%10s] batch %4d: %d inserts | %d lagged deletes | %d same-batch deletes%n",
-                tableName, batchNum, batch.size(), laggedDeletes.size(), sameBatchDeletes.size());
+        System.out.printf("  [%10s] batch %4d: %d inserts | %d lagged | %d same-batch → %d delta msgs%n",
+                s.tableName, s.batchNum, batch.size(), laggedDeletes.size(), sameBatchDeletes.size(), sent);
+    }
+
+    /** Accumulates `sign` into deltas[value][column_id] for every (col, value) in the row. */
+    private static void contribute(
+            Map<String, Map<Integer, Integer>> deltas,
+            CsvRow row,
+            Map<String, Integer> columnIds,
+            int sign) {
+        for (Map.Entry<String, String> cell : row.data().entrySet()) {
+            Integer colId = columnIds.get(cell.getKey());
+            if (colId == null) continue;   // shouldn't happen, but be defensive on schema drift
+            deltas.computeIfAbsent(cell.getValue(), v -> new LinkedHashMap<>())
+                  .merge(colId, sign, Integer::sum);
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -218,27 +221,26 @@ public class Producer {
         Properties props = new Properties();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP_SERVERS);
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,   StringSerializer.class.getName());
-        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, InvertedIndexDeltaSerializer.class.getName());
 
+        // TODO: publish file/column metadata (file_id -> path, column_id -> header name)
+        //       to a master topic so consumers can resolve the integer ids.
         List<TableStream> streams = new ArrayList<>();
-        for (Path csvPath : csvFiles) {
-            streams.add(new TableStream(csvPath, TOPICS, BATCH_SIZE, SEED));
+        for (int fileId = 0; fileId < csvFiles.size(); fileId++) {
+            streams.add(new TableStream(csvFiles.get(fileId), fileId, BATCH_SIZE, SEED));
         }
-        System.out.printf("%nInterleaving %d table(s) → %s%n%n", streams.size(), Arrays.toString(TOPICS));
+        System.out.printf("%nInterleaving %d table(s) → %s%n%n", streams.size(), TOPIC_UCC_IND);
 
-        try (KafkaProducer<String, String> producer = new KafkaProducer<>(props)) {
-            // Round-robin: pull one batch from each open stream, fan out to all topics, repeat.
+        try (KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer = new KafkaProducer<>(props)) {
+            // Round-robin: pull one batch from each open stream and flush it.
             while (!streams.isEmpty()) {
                 for (Iterator<TableStream> it = streams.iterator(); it.hasNext(); ) {
                     TableStream s = it.next();
                     List<CsvRow> batch = s.nextBatch();
                     if (!batch.isEmpty()) {
                         s.batchNum++;
-                        for (String topic : TOPICS) {
-                            flushBatch(producer, topic, s.tableName, batch, s.batchNum, s.pools.get(topic));
-                        }
+                        flushBatch(producer, s, batch);
                     }
-                    // TODO: evaluate whether we should close the file.
                     if (!s.hasMore()) {
                         s.close();
                         it.remove();

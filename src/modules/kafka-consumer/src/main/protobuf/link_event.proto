@@ -12,3 +12,11 @@ message LinkEvent {
     bool   is_up           = 5;
     string error_message   = 6;
 }
+
+// Mirror of the producer's InvertedIndexDelta. Kept in sync by hand for now.
+// TODO: extract into a shared proto module so producer/consumer don't drift.
+message InvertedIndexDelta {
+    string             value          = 1;
+    int32              file_id        = 2;
+    map<int32, int32>  column_deltas  = 3;  // column_id -> signed count
+}

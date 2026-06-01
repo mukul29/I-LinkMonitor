@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
-/** Lazily streams one CSV in fixed-size chunks; carries per-topic DeletePool state. */
+/** Lazily streams one CSV in fixed-size chunks; carries the table's DeletePool state. */
 class TableStream implements Closeable {
 
     private static final CSVFormat CSV_FORMAT = CSVFormat.DEFAULT.builder()
@@ -27,7 +27,9 @@ class TableStream implements Closeable {
             .build();
 
     final String tableName;
-    final Map<String, Producer.DeletePool> pools = new LinkedHashMap<>();
+    final int fileId;
+    final Map<String, Integer> columnIds;   // header name -> column id (scoped per file)
+    final Producer.DeletePool pool;
     int batchNum = 0;
 
     private final CSVParser parser;
@@ -35,13 +37,15 @@ class TableStream implements Closeable {
     private final int batchSize;
     private int lineNo = 0;
 
-    TableStream(Path csvPath, String[] topics, int batchSize, long seed) throws IOException {
+    TableStream(Path csvPath, int fileId, int batchSize, long seed) throws IOException {
         String fileName = csvPath.getFileName().toString();
         this.tableName = fileName.substring(0, fileName.length() - ".csv".length());
+        this.fileId = fileId;
         this.parser = CSVParser.parse(csvPath, StandardCharsets.UTF_8, CSV_FORMAT);
         this.iterator = parser.iterator();
+        this.columnIds = parser.getHeaderMap();   // header -> 0-based column index
         this.batchSize = batchSize;
-        for (String topic : topics) pools.put(topic, new Producer.DeletePool(new Random(seed)));
+        this.pool = new Producer.DeletePool(new Random(seed));
     }
 
     List<Producer.CsvRow> nextBatch() {
