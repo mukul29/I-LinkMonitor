@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: link-monitor-consumer
+    container_name: link-monitor-consumer # comment this when using --scale consumer=N
     environment:
       BOOTSTRAP_SERVERS: kafka:29092
       GROUP_ID: link-monitor-group

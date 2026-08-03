@@ -18,6 +18,11 @@ import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
 import java.util.function.BiConsumer;
 
+/**
+ * Owns one RocksDB instance holding the durable UCC state for a single Kafka partition,
+ * plus the last offset folded into it. Exposes point reads, prefix scans, and atomic batch
+ * writes; not thread-safe by contract, since one worker thread owns each partition.
+ */
 public final class StateStore implements Closeable {
 
     static final byte[] OFFSET_KEY = "__offset__".getBytes(StandardCharsets.UTF_8);
