@@ -1,8 +1,31 @@
 package com.linkmonitor.kafka.consumer.handler;
 
+import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
-public interface TopicHandler {
+/**
+ * One handler per topic. Each implementation owns its own {@code byte[] -> T} parser,
+ * so the consumer can stay a single {@code KafkaConsumer<String, byte[]>} while
+ * different topics carry different payload types.
+ */
+public abstract class TopicHandler<T> {
 
-    void handle(ConsumerRecord<String, String> record);
+    /** Decode the raw Kafka value bytes into this handler's typed payload. */
+    protected abstract T parse(byte[] bytes) throws Exception;
+
+    /** Act on the parsed record; stage any state mutations into {@code ctx}. */
+    protected abstract void handle(ConsumerRecord<String, T> record, WriteContext ctx);
+
+    /** Called by the consumer dispatch loop; bridges raw bytes to the typed handle(). */
+    public final void dispatch(ConsumerRecord<String, byte[]> raw, WriteContext ctx) {
+        T value;
+        try {
+            value = parse(raw.value());
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to parse value from topic " + raw.topic(), e);
+        }
+        ConsumerRecord<String, T> typed = new ConsumerRecord<>(
+                raw.topic(), raw.partition(), raw.offset(), raw.key(), value);
+        handle(typed, ctx);
+    }
 }
