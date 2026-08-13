@@ -32,16 +32,124 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         int fileId = msg.getFileId();
         String value = msg.getValue();
 
-        for (var entry : msg.getColumnDeltasMap().entrySet()) {
-            int columnId = entry.getKey();
-            int delta = entry.getValue();
-
-            try {
-                processDelta(ctx, datasetId, fileId, columnId, value, delta);
-            } catch (Exception e) {
-                throw new RuntimeException("IND handler failed", e);
+        // More robust per-value reconciliation to avoid ordering issues when multiple
+        // attributes for the same value are updated in one message. Steps:
+        // 1. Build attribute set = existing attr list ∪ attributes in this message
+        // 2. Read old presence for all attrs for this value
+        // 3. Ensure attributes from message are registered (append to attr list)
+        // 4. Persist new freqs for message attributes
+        // 5. Read new presence for all attrs for this value
+        // 6. For affected pairs (where at least one side changed), update pairMissing by delta(newContribution - oldContribution)
+        // 7. Update value->attrs list and global value list
+        var entries = new ArrayList<>(msg.getColumnDeltasMap().entrySet());
+        try {
+            // 1. existing attributes
+            byte[] attrListBlob = ctx.get(IndStateKeys.attrListKey());
+            List<byte[]> allAttrs = parseAttrIdList(attrListBlob);
+            // include attributes from this message (may be new)
+            java.util.Set<String> attrIdSet = new java.util.HashSet<>();
+            for (byte[] a : allAttrs) attrIdSet.add(java.util.Base64.getEncoder().encodeToString(a));
+            for (var entry : entries) {
+                byte[] id = IndStateKeys.attrIdBytes(datasetId, fileId, entry.getKey());
+                attrIdSet.add(java.util.Base64.getEncoder().encodeToString(id));
             }
+            List<byte[]> unionAttrs = new ArrayList<>();
+            for (String s : attrIdSet) unionAttrs.add(java.util.Base64.getDecoder().decode(s));
+
+            // 2. read old presence for all attrs
+            java.util.Map<String, Boolean> oldPresent = new java.util.HashMap<>();
+            for (byte[] a : unionAttrs) {
+                IndHandler.AttrId aid = decodeAttrId(a);
+                int freq = IndStateKeys.decodeInt(ctx.get(IndStateKeys.freqKey(aid.datasetId, aid.fileId, aid.colId, value)));
+                oldPresent.put(java.util.Base64.getEncoder().encodeToString(a), freq > 0);
+            }
+
+            // 3. ensure attributes from message are registered (append to attr list)
+            for (var entry : entries) {
+                ensureAttributeRegistered(ctx, datasetId, fileId, entry.getKey());
+            }
+
+            // 4. compute and persist new freqs for message attributes
+            for (var entry : entries) {
+                int columnId = entry.getKey();
+                int delta = entry.getValue();
+                byte[] fKey = IndStateKeys.freqKey(datasetId, fileId, columnId, value);
+                int old = IndStateKeys.decodeInt(ctx.get(fKey));
+                int nw = Math.max(0, old + delta);
+                ctx.put(fKey, IndStateKeys.encodeInt(nw));
+            }
+
+            // 5. read new presence for all attrs
+            java.util.Map<String, Boolean> newPresent = new java.util.HashMap<>();
+            // refresh unionAttrs because registration may have added new entries
+            byte[] attrListBlob2 = ctx.get(IndStateKeys.attrListKey());
+            List<byte[]> allAttrs2 = parseAttrIdList(attrListBlob2);
+            java.util.Set<String> unionSet2 = new java.util.HashSet<>();
+            for (byte[] a : allAttrs2) unionSet2.add(java.util.Base64.getEncoder().encodeToString(a));
+            for (String s : unionSet2) {
+                byte[] a = java.util.Base64.getDecoder().decode(s);
+                IndHandler.AttrId aid = decodeAttrId(a);
+                int freq = IndStateKeys.decodeInt(ctx.get(IndStateKeys.freqKey(aid.datasetId, aid.fileId, aid.colId, value)));
+                newPresent.put(s, freq > 0);
+            }
+
+            // 6. update pairMissing for affected pairs (where contribution changed for this value)
+            List<String> unionList = new ArrayList<>(newPresent.keySet());
+            for (String sa : unionList) {
+                for (String sb : unionList) {
+                    if (sa.equals(sb)) continue;
+                    boolean oldA = oldPresent.getOrDefault(sa, false);
+                    boolean oldB = oldPresent.getOrDefault(sb, false);
+                    boolean newA = newPresent.getOrDefault(sa, false);
+                    boolean newB = newPresent.getOrDefault(sb, false);
+                    int oldContrib = (oldA && !oldB) ? 1 : 0;
+                    int newContrib = (newA && !newB) ? 1 : 0;
+                    int delta = newContrib - oldContrib;
+                    if (delta != 0) {
+                        byte[] a = java.util.Base64.getDecoder().decode(sa);
+                        byte[] b = java.util.Base64.getDecoder().decode(sb);
+                        AttrId aid = decodeAttrId(a);
+                        AttrId bid = decodeAttrId(b);
+                        byte[] pairKey = IndStateKeys.pairMissingKey(aid.datasetId, aid.fileId, aid.colId,
+                                bid.datasetId, bid.fileId, bid.colId);
+                        int oldVal = IndStateKeys.decodeInt(ctx.get(pairKey));
+                        int newVal = Math.max(0, oldVal + delta);
+                        ctx.put(pairKey, IndStateKeys.encodeInt(newVal));
+                    }
+                }
+            }
+
+            // 7. update value->attrs list and global value list
+            byte[] vKey = IndStateKeys.valueAttrsKey(value);
+            // build blob of attrs that have newPresent==true
+            java.util.List<byte[]> presentAttrs = new ArrayList<>();
+            for (String s : unionList) {
+                if (Boolean.TRUE.equals(newPresent.get(s))) {
+                    presentAttrs.add(java.util.Base64.getDecoder().decode(s));
+                }
+            }
+            // concatenate
+            int total = presentAttrs.stream().mapToInt(a -> a.length).sum();
+            byte[] out = new byte[total];
+            int pos = 0;
+            for (byte[] a : presentAttrs) {
+                System.arraycopy(a, 0, out, pos, a.length);
+                pos += a.length;
+            }
+            ctx.put(vKey, out);
+
+            // ensure value in global value list
+            byte[] allValuesKey = IndStateKeys.valueListKey();
+            byte[] valBlob = ctx.get(allValuesKey);
+            if (!containsValue(parseValueList(valBlob), value)) {
+                byte[] newValBlob = appendValue(valBlob, value);
+                ctx.put(allValuesKey, newValBlob);
+            }
+
+        } catch (Exception e) {
+            throw new RuntimeException("IND handler failed", e);
         }
+
     }
 
     private void processDelta(WriteContext ctx, String ds, int fileId, int colId, String value, int delta) throws RocksDBException {
@@ -75,7 +183,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         if (ctx.get(regKey) == null) {
             ctx.put(regKey, new byte[]{1});
             // add to global attribute list stored under special value "__IND_ATTR_LIST__"
-            byte[] listKey = IndStateKeys.valueAttrsKey("__IND_ATTR_LIST__");
+            byte[] listKey = IndStateKeys.attrListKey();
             byte[] blob = ctx.get(listKey);
             byte[] id = IndStateKeys.attrIdBytes(ds, f, c);
             byte[] newBlob = appendAttrId(blob, id);
@@ -83,7 +191,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
             // Initialize pairMissing counters between this new attribute and existing attributes using global value list
             List<byte[]> allAttrs = parseAttrIdList(newBlob); // includes the new attr
-            List<String> allValues = parseValueList(ctx.get(IndStateKeys.valueAttrsKey("__IND_VALUE_LIST__")));
+            List<String> allValues = parseValueList(ctx.get(IndStateKeys.valueListKey()));
             byte[] newAttrId = IndStateKeys.attrIdBytes(ds, f, c);
             AttrId newA = decodeAttrId(newAttrId);
             for (byte[] bId : allAttrs) {
@@ -127,7 +235,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         }
 
         // For every attribute B in global attribute list (all attributes seen), if B does NOT have value, increment missingCount(A,B)
-        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.valueAttrsKey("__IND_ATTR_LIST__")));
+        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.attrListKey()));
         AttrId a = decodeAttrId(attrId);
         for (byte[] bId : allAttrs) {
             if (Arrays.equals(bId, attrId)) continue;
@@ -148,7 +256,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         }
 
         // Also ensure value is listed in global value list
-        byte[] allValuesKey = IndStateKeys.valueAttrsKey("__IND_VALUE_LIST__");
+        byte[] allValuesKey = IndStateKeys.valueListKey();
         byte[] valBlob = ctx.get(allValuesKey);
         if (!containsValue(parseValueList(valBlob), value)) {
             byte[] newValBlob = appendValue(valBlob, value);
@@ -173,7 +281,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         }
 
         // For every attribute B in global attribute list, if B does NOT have value, decrement missingCount(A,B)
-        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.valueAttrsKey("__IND_ATTR_LIST__")));
+        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.attrListKey()));
         AttrId a = decodeAttrId(attrId);
         for (byte[] bId : allAttrs) {
             if (Arrays.equals(bId, attrId)) continue;

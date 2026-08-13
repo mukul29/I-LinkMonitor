@@ -19,6 +19,9 @@ public final class IndStateKeys {
     public static final byte FREQ_PREFIX = 0x11;
     public static final byte VALUE_ATTRS_PREFIX = 0x12;
     public static final byte PAIR_MISSING_PREFIX = 0x13;
+    // metadata prefixes (separate from real value keys) to avoid collisions with user values
+    public static final byte META_ATTR_LIST_PREFIX = 0x14; // list of all attributes
+    public static final byte META_VALUE_LIST_PREFIX = 0x15; // list of all values seen globally
 
     private IndStateKeys() {}
 
@@ -56,6 +59,16 @@ public final class IndStateKeys {
         bb.put(VALUE_ATTRS_PREFIX);
         bb.put(v);
         return bb.array();
+    }
+
+    /** Key for storing the global attribute list (metadata), collision-safe. */
+    public static byte[] attrListKey() {
+        return new byte[]{META_ATTR_LIST_PREFIX};
+    }
+
+    /** Key for storing the global value list (metadata), collision-safe. */
+    public static byte[] valueListKey() {
+        return new byte[]{META_VALUE_LIST_PREFIX};
     }
 
     public static byte[] pairMissingKey(String dsA, int fA, int cA, String dsB, int fB, int cB) {
