@@ -152,32 +152,6 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
     }
 
-    private void processDelta(WriteContext ctx, String ds, int fileId, int colId, String value, int delta) throws RocksDBException {
-        byte[] freqKey = IndStateKeys.freqKey(ds, fileId, colId, value);
-        int oldFreq = IndStateKeys.decodeInt(ctx.get(freqKey));
-        int newFreq = Math.max(0, oldFreq + delta);
-        if (newFreq == oldFreq) return; // nothing changed
-
-        boolean oldPresent = oldFreq > 0;
-        boolean newPresent = newFreq > 0;
-
-        byte[] attrId = IndStateKeys.attrIdBytes(ds, fileId, colId);
-        // ensure attribute is registered BEFORE persisting the new frequency so initialization
-        // sees the old (pre-change) state.
-        ensureAttributeRegistered(ctx, ds, fileId, colId);
-
-        // persist new frequency (store zero to represent absence)
-        ctx.put(freqKey, IndStateKeys.encodeInt(newFreq));
-
-        if (!oldPresent && newPresent) {
-            // presence gained
-            onValueGained(ctx, ds, fileId, colId, value, attrId);
-        } else if (oldPresent && !newPresent) {
-            // presence lost
-            onValueLost(ctx, ds, fileId, colId, value, attrId);
-        }
-    }
-
     private void ensureAttributeRegistered(WriteContext ctx, String ds, int f, int c) throws RocksDBException {
         byte[] regKey = IndStateKeys.attrRegistryKey(ds, f, c);
         if (ctx.get(regKey) == null) {
@@ -216,88 +190,6 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
                 ctx.put(IndStateKeys.pairMissingKey(newA.datasetId, newA.fileId, newA.colId, b.datasetId, b.fileId, b.colId), IndStateKeys.encodeInt(missing2));
             }
         }
-    }
-
-    private void onValueGained(WriteContext ctx, String ds, int f, int c, String value, byte[] attrId) throws RocksDBException {
-        // read existing attributes that have this value
-        byte[] vKey = IndStateKeys.valueAttrsKey(value);
-        byte[] blob = ctx.get(vKey);
-        List<byte[]> existingAttrs = parseAttrIdList(blob);
-
-        // For every existing attribute E that currently has value, decrement missingCount(E, A)
-        for (byte[] eId : existingAttrs) {
-            // decode eId to get dataset/file/col for constructing pair key
-            AttrId e = decodeAttrId(eId);
-            AttrId a = decodeAttrId(attrId);
-            byte[] pairEA = IndStateKeys.pairMissingKey(e.datasetId, e.fileId, e.colId, a.datasetId, a.fileId, a.colId);
-            int old = IndStateKeys.decodeInt(ctx.get(pairEA));
-            ctx.put(pairEA, IndStateKeys.encodeInt(Math.max(0, old - 1)));
-        }
-
-        // For every attribute B in global attribute list (all attributes seen), if B does NOT have value, increment missingCount(A,B)
-        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.attrListKey()));
-        AttrId a = decodeAttrId(attrId);
-        for (byte[] bId : allAttrs) {
-            if (Arrays.equals(bId, attrId)) continue;
-            AttrId b = decodeAttrId(bId);
-            byte[] freqB = IndStateKeys.freqKey(b.datasetId, b.fileId, b.colId, value);
-            int bFreq = IndStateKeys.decodeInt(ctx.get(freqB));
-            byte[] pairAB = IndStateKeys.pairMissingKey(a.datasetId, a.fileId, a.colId, b.datasetId, b.fileId, b.colId);
-            int old = IndStateKeys.decodeInt(ctx.get(pairAB));
-            if (bFreq == 0) {
-                ctx.put(pairAB, IndStateKeys.encodeInt(old + 1));
-            }
-        }
-
-        // add attribute to value->attrs list (avoid duplicates)
-        if (!containsAttr(existingAttrs, attrId)) {
-            byte[] newBlob = appendAttrId(blob, attrId);
-            ctx.put(vKey, newBlob);
-        }
-
-        // Also ensure value is listed in global value list
-        byte[] allValuesKey = IndStateKeys.valueListKey();
-        byte[] valBlob = ctx.get(allValuesKey);
-        if (!containsValue(parseValueList(valBlob), value)) {
-            byte[] newValBlob = appendValue(valBlob, value);
-            ctx.put(allValuesKey, newValBlob);
-        }
-    }
-
-    private void onValueLost(WriteContext ctx, String ds, int f, int c, String value, byte[] attrId) throws RocksDBException {
-        // read existing attributes that have this value
-        byte[] vKey = IndStateKeys.valueAttrsKey(value);
-        byte[] blob = ctx.get(vKey);
-        List<byte[]> existingAttrs = parseAttrIdList(blob);
-
-        // For every attribute E that still has value, increment missingCount(E, A)
-        for (byte[] eId : existingAttrs) {
-            if (Arrays.equals(eId, attrId)) continue; // skip self
-            AttrId e = decodeAttrId(eId);
-            AttrId a = decodeAttrId(attrId);
-            byte[] pairEA = IndStateKeys.pairMissingKey(e.datasetId, e.fileId, e.colId, a.datasetId, a.fileId, a.colId);
-            int old = IndStateKeys.decodeInt(ctx.get(pairEA));
-            ctx.put(pairEA, IndStateKeys.encodeInt(old + 1));
-        }
-
-        // For every attribute B in global attribute list, if B does NOT have value, decrement missingCount(A,B)
-        List<byte[]> allAttrs = parseAttrIdList(ctx.get(IndStateKeys.attrListKey()));
-        AttrId a = decodeAttrId(attrId);
-        for (byte[] bId : allAttrs) {
-            if (Arrays.equals(bId, attrId)) continue;
-            AttrId b = decodeAttrId(bId);
-            byte[] freqB = IndStateKeys.freqKey(b.datasetId, b.fileId, b.colId, value);
-            int bFreq = IndStateKeys.decodeInt(ctx.get(freqB));
-            byte[] pairAB = IndStateKeys.pairMissingKey(a.datasetId, a.fileId, a.colId, b.datasetId, b.fileId, b.colId);
-            int old = IndStateKeys.decodeInt(ctx.get(pairAB));
-            if (bFreq == 0) {
-                ctx.put(pairAB, IndStateKeys.encodeInt(Math.max(0, old - 1)));
-            }
-        }
-
-        // remove attribute from value->attrs list
-        byte[] newBlob = removeAttrId(blob, attrId);
-        ctx.put(vKey, newBlob);
     }
 
     // Helper: parse concatenated attrId entries where each entry is [int dsLen][ds bytes][int fileId][int colId]
