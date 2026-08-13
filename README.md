@@ -15,7 +15,9 @@ A column is a UCC candidate as long as no value appears in more than one row. Th
                                               └──────────────────┘
 ```
 
-Each Kafka message is keyed by the *value* string and carries a `file_id`, a `column_id → signed_count` map (so inserts and deletes net out across a batch), and is encoded as protobuf. To exercise the delete path end-to-end, the producer synthesizes a small fraction of CDC-style deletes (some lagged across batches, some within the same batch).
+Each Kafka message is keyed by the *value* string and carries a `file_id`, a `column_id → signed_count` map (so inserts and deletes net out across a batch), and is encoded as protobuf. The InvertedIndexDelta protobuf now also includes a `dataset_id` field identifying the dataset the delta originated from.
+
+To exercise the delete path end-to-end, the producer synthesizes a small fraction of CDC-style deletes (some lagged across batches, some within the same batch).
 
 ## Prerequisites
 

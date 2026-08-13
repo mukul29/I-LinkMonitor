@@ -105,7 +105,8 @@ public class Producer {
     private static void flushBatch(
             KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer,
             TableStream s,
-            List<CsvRow> batch) throws Exception {
+            List<CsvRow> batch,
+            String datasetId) throws Exception {
 
         DeletePool pool = s.pool;
 
@@ -137,6 +138,7 @@ public class Producer {
             if (nonZero.isEmpty()) continue;
 
             LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
+                    .setDatasetId(datasetId)
                     .setValue(e.getKey())
                     .setFileId(s.fileId)
                     .putAllColumnDeltas(nonZero)
@@ -192,6 +194,14 @@ public class Producer {
         }
     }
 
+    /** Resolve dataset id: -DdatasetId overrides; otherwise use data directory name. */
+    private static String resolveDatasetId(Path dataDir) {
+        String ds = System.getProperty("datasetId");
+        if (ds != null && !ds.isBlank() && !ds.contains("\0")) return ds;
+        Path name = dataDir.getFileName();
+        return (name == null) ? dataDir.toString() : name.toString();
+    }
+
     // ---------------------------------------------------------------------------
     // Main
     // ---------------------------------------------------------------------------
@@ -231,6 +241,9 @@ public class Producer {
         }
         System.out.printf("%nInterleaving %d table(s) → %s%n%n", streams.size(), TOPIC_UCC_IND);
 
+        // Resolve dataset id once per producer run. -DdatasetId overrides the fallback.
+        String datasetId = resolveDatasetId(dataDir);
+
         try (KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer = new KafkaProducer<>(props)) {
             // Round-robin: pull one batch from each open stream and flush it.
             while (!streams.isEmpty()) {
@@ -239,7 +252,7 @@ public class Producer {
                     List<CsvRow> batch = s.nextBatch();
                     if (!batch.isEmpty()) {
                         s.batchNum++;
-                        flushBatch(producer, s, batch);
+                        flushBatch(producer, s, batch, datasetId);
                     }
                     if (!s.hasMore()) {
                         s.close();

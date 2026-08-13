@@ -19,4 +19,5 @@ message InvertedIndexDelta {
     string             value          = 1;
     int32              file_id        = 2;
     map<int32, int32>  column_deltas  = 3;  // column_id -> signed count
+    string             dataset_id     = 4;  // dataset identifier where the delta originated
 }
