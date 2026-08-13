@@ -2,7 +2,7 @@ package com.linkmonitor.kafka.consumer;
 
 import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
 import com.linkmonitor.kafka.consumer.handler.TopicHandler;
-import com.linkmonitor.kafka.consumer.handler.UccIndHandler;
+import com.linkmonitor.kafka.consumer.handler.UccHandler;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -85,7 +85,7 @@ public final class ConsumerWorker implements Runnable {
                         try {
                             StateStore store = new StateStore(path);
                             stores.put(tp, store);
-                            violationsMaps.put(tp, UccIndHandler.loadViolations(store));
+                            violationsMaps.put(tp, UccHandler.loadViolations(store));
                             readCaches.put(tp, new ReadCache(READ_CACHE_MAX_ENTRIES));
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
@@ -160,7 +160,7 @@ public final class ConsumerWorker implements Runnable {
                         StateStore store = stores.get(tp);
                         if (store != null) {
                             try {
-                                UccIndHandler.logUccCandidates(tp, store);
+                                UccHandler.logUccCandidates(tp, store);
                             } catch (RocksDBException e) {
                                 System.err.printf("[worker-%d] Failed to read UCC state for %s: %s%n",
                                         workerId, tp, e.getMessage());

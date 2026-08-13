@@ -1,0 +1,110 @@
+package com.linkmonitor.kafka.consumer.handler;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.WriteContext;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.rocksdb.RocksDBException;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * UCC handler: consumes InvertedIndexDelta messages and maintains per-(file, column)
+ * value counts and violation counters in RocksDB. Ignores the optional dataset_id field.
+ */
+public class UccHandler extends TopicHandler<InvertedIndexDelta> {
+
+    /** Scans the v: keyspace once into an in-memory map for fast per-batch access. */
+    public static Map<Long, Integer> loadViolations(StateStore store) throws RocksDBException {
+        Map<Long, Integer> result = new HashMap<>();
+        byte[] from = { UccStateKeys.VIOLATION_PREFIX };
+        byte[] to   = { (byte) (UccStateKeys.VIOLATION_PREFIX + 1) };
+        store.scan(from, to, (key, value) -> {
+            ByteBuffer wrapped = ByteBuffer.wrap(key);
+            wrapped.get();  // skip prefix byte
+            int fileId = wrapped.getInt();
+            int colId  = wrapped.getInt();
+            result.put(UccStateKeys.packId(fileId, colId), UccStateKeys.decodeInt(value));
+        });
+        return result;
+    }
+
+    public static void logUccCandidates(TopicPartition tp, StateStore store) throws RocksDBException {
+        byte[] from = {UccStateKeys.VIOLATION_PREFIX};
+        byte[] to   = {(byte) (UccStateKeys.VIOLATION_PREFIX + 1)};
+
+        List<String> uccs = new ArrayList<>();
+        int[] total = {0};
+
+        store.scan(from, to, (key, value) -> {
+            total[0]++;
+            if (UccStateKeys.decodeInt(value) == 0) {
+                ByteBuffer buf = ByteBuffer.wrap(key, 1, 8);
+                uccs.add("file=" + buf.getInt() + " col=" + buf.getInt());
+            }
+        });
+
+        if (total[0] > 0) {
+            System.out.printf("[UCC] %s  %d/%d UCC candidates: %s%n",
+                    tp, uccs.size(), total[0],
+                    uccs.isEmpty() ? "none" : String.join(", ", uccs));
+        }
+    }
+
+    @Override
+    protected InvertedIndexDelta parse(byte[] bytes) throws InvalidProtocolBufferException {
+        return InvertedIndexDelta.parseFrom(bytes);
+    }
+
+    @Override
+    protected void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
+        InvertedIndexDelta msg = record.value();
+        int fileId = msg.getFileId();
+        String value = msg.getValue();
+        Map<Long, Integer> violations = ctx.violations();
+
+        for (Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
+            int columnId = entry.getKey();
+            int delta = entry.getValue();
+
+            byte[] countKey = UccStateKeys.countKey(fileId, columnId, value);
+            long packed = UccStateKeys.packId(fileId, columnId);
+
+            try {
+                int oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
+                int newCount = Math.max(0, oldCount + delta); // guard against underflow
+
+                Integer current = violations.get(packed);
+                int oldViolations = current == null ? 0 : current;
+                int newViolations = oldViolations;
+
+                // A violation exists when count > 1 (same value seen in >1 row for this column).
+                if (oldCount <= 1 && newCount > 1) {
+                    newViolations++;
+                } else if (oldCount > 1 && newCount <= 1) {
+                    newViolations--;
+                }
+
+                ctx.put(countKey, UccStateKeys.encodeInt(newCount));
+
+                // Only write the v: key when it actually changes — most deltas don't cross
+                // the 1<->2 boundary, so the WriteBatch stays smaller.
+                if (newViolations != oldViolations) {
+                    violations.put(packed, newViolations);
+                    ctx.put(UccStateKeys.violationKey(fileId, columnId),
+                            UccStateKeys.encodeInt(newViolations));
+                }
+
+            } catch (RocksDBException e) {
+                throw new RuntimeException(
+                        "Failed to update UCC state for file=" + fileId + " col=" + columnId, e);
+            }
+        }
+    }
+}
