@@ -65,7 +65,8 @@ public final class ConsumerWorker implements Runnable {
                 "org.apache.kafka.clients.consumer.RangeAssignor");
 
         this.consumer = new KafkaConsumer<>(props);
-        String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "localhost");
+        // TODO: better to move everything to docker and have its own internal network handle everything
+        String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "host.docker.internal");
         int masterPort = Integer.parseInt(System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051"));
         this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
     }
@@ -170,6 +171,8 @@ public final class ConsumerWorker implements Runnable {
                             } catch (RocksDBException e) {
                                 System.err.printf("[worker-%d] Failed to read UCC state for %s: %s%n",
                                         workerId, tp, e.getMessage());
+                            } catch (Exception e) {
+                                System.err.println(e.getMessage());
                             }
                         }
                     }

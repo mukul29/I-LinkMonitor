@@ -70,7 +70,7 @@ public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
             int colId = (int) (packed & 0xFFFFFFFFL);
             int count = entry.getValue();
 
-            if (count <= 0) continue;
+            // if (count <= 0) continue;
 
             String fileName = "file-" + fileId;
             String columnName = "col-" + colId;
