@@ -45,6 +45,7 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, StateStore> stores = new HashMap<>();
     private final Map<TopicPartition, Map<Long, Integer>> violationsMaps = new HashMap<>();
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
+    private final PartitionSummaryClient summaryClient;
 
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
                           String stateDir, List<String> topics) {
@@ -64,6 +65,9 @@ public final class ConsumerWorker implements Runnable {
                 "org.apache.kafka.clients.consumer.RangeAssignor");
 
         this.consumer = new KafkaConsumer<>(props);
+        String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "localhost");
+        int masterPort = Integer.parseInt(System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051"));
+        this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
     }
 
     /** Wake the consumer out of poll. Safe to call from any thread. */
@@ -161,6 +165,8 @@ public final class ConsumerWorker implements Runnable {
                         if (store != null) {
                             try {
                                 UccIndHandler.logUccCandidates(tp, store);
+                                var summary = UccIndHandler.buildPartitionSummary(tp, violationsMaps.get(tp));
+                                summaryClient.report(summary);
                             } catch (RocksDBException e) {
                                 System.err.printf("[worker-%d] Failed to read UCC state for %s: %s%n",
                                         workerId, tp, e.getMessage());
@@ -174,6 +180,7 @@ public final class ConsumerWorker implements Runnable {
 
         } finally {
             stores.values().forEach(StateStore::close);
+            summaryClient.closeQuietly();
             consumer.close();
         }
     }

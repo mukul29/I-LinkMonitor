@@ -19,17 +19,27 @@ flowchart LR
   RocksDB --> Offset[Commit Kafka offset]
 
   Viol --> Summary[buildPartitionSummary()]
-  Summary --> SummaryProto[AggregatedUccPartitionData\npartition_id + snapshot[] + snapshot_time_ms]
-  SummaryProto --> MasterTopic[Kafka topic: ucc.partition.summary]
-  MasterTopic --> Master[MasterNode consumer]
-  Master --> Log[Print summary for each file/column violation]
+  Summary --> SummaryProto[AggregatedUccPartitionData protobuf]
+  SummaryProto --> Grpc[Partition gRPC client -> Master service]
+  Grpc --> Master[MasterNode in kafka-master]
+  Master --> Aggregator[Aggregate per-partition snapshots]
+  Aggregator --> UI[WebSocket / UI dashboard]
 
   Kafka --> FDS[FdsHandler (stub for future schema)]
 ```
 
+## Target architecture
+
+The current consumer-side summary was useful as a first pass, but the intended production architecture is:
+
+- `kafka-consumer` remains the ingestion/processing side for Kafka events.
+- `kafka-master` becomes the independent orchestration service.
+- each consumer partition pushes its `AggregatedUccPartitionData` snapshot to the master through gRPC, not through a Kafka summary topic.
+- the master node aggregates those partition snapshots, decides which UCC candidates matter, and exposes live updates to a UI over WebSockets.
+
 ## Partition summary message format
 
-Each partition emits one protobuf message to the master topic. The payload is intentionally compact and is meant to summarize only the per-partition violation snapshot for that consumer instance:
+Each partition emits one protobuf message to the master service. The payload is intentionally compact and summarises the local violation snapshot for that partition:
 
 ```proto
 message ColumnViolation {
@@ -162,3 +172,5 @@ This means each message contains:
 - The consumer is stateful and durable: it persists counts and offsets into RocksDB per partition.
 - The UCC logic uses counts and violation counters to detect “same value appears in more than one row” patterns.
 - The FDS topic is currently a stub and only logs payload size.
+- The master is now planned as a separate service in `kafka-master`, with gRPC as the partition-to-master transport and WebSockets for live UI updates.
+- Kafka summary topics are a temporary compatibility layer; the long-term contract should be gRPC-based between the partition workers and the master aggregator.

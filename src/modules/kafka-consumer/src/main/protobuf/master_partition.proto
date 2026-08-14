@@ -18,3 +18,12 @@ message AggregatedUccPartitionData {
   repeated FileViolationSummary snapshot = 2;
   int64 snapshot_time_ms = 3;
 }
+
+message Ack {
+  bool accepted = 1;
+  string message = 2;
+}
+
+service PartitionSummaryService {
+  rpc ReportPartitionSummary (AggregatedUccPartitionData) returns (Ack);
+}
