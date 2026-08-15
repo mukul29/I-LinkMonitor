@@ -58,11 +58,11 @@ public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
 
     /**
      * Builds one partition summary message to be sent to the master node.
-     * Right now it is intentionally simple: file -> column -> violation count.
+     * Uses direct file and column IDs to minimize message size.
      */
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
                                                                   Map<Long, Integer> violations) {
-        Map<String, Map<String, Integer>> byFile = new HashMap<>();
+        Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
             long packed = entry.getKey();
@@ -72,24 +72,22 @@ public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
 
             // if (count <= 0) continue;
 
-            String fileName = "file-" + fileId;
-            String columnName = "col-" + colId;
-            byFile.computeIfAbsent(fileName, k -> new HashMap<>())
-                    .merge(columnName, count, Integer::sum);
+            byFile.computeIfAbsent(fileId, k -> new HashMap<>())
+                    .merge(colId, count, Integer::sum);
         }
 
         AggregatedUccPartitionData.Builder builder = AggregatedUccPartitionData.newBuilder()
                 .setPartitionId(tp.partition())
                 .setSnapshotTimeMs(System.currentTimeMillis());
 
-        for (Map.Entry<String, Map<String, Integer>> fileEntry : byFile.entrySet()) {
+        for (Map.Entry<Integer, Map<Integer, Integer>> fileEntry : byFile.entrySet()) {
             FileViolationSummary.Builder fileBuilder = FileViolationSummary.newBuilder()
-                    .setFileName(fileEntry.getKey());
+                    .setFileId(fileEntry.getKey());
 
-            for (Map.Entry<String, Integer> colEntry : fileEntry.getValue().entrySet()) {
+            for (Map.Entry<Integer, Integer> colEntry : fileEntry.getValue().entrySet()) {
                 fileBuilder.addViolations(
                         ColumnViolation.newBuilder()
-                                .setColumn(colEntry.getKey())
+                                .setColumnId(colEntry.getKey())
                                 .setNumber(colEntry.getValue())
                                 .build());
             }

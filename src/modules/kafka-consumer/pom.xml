@@ -16,10 +16,10 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <kafka.version>3.8.0</kafka.version>
         <protobuf.version>4.33.5</protobuf.version>
-        <grpc.version>1.72.0</grpc.version>
+        <grpc.version>1.82.2</grpc.version>
         <slf4j.version>2.0.13</slf4j.version>
         <maven-jar-plugin.version>3.4.1</maven-jar-plugin.version>
-        <protobuf-maven-plugin.version>0.6.1</protobuf-maven-plugin.version>
+        <protobuf-maven-plugin.version>3.11.4</protobuf-maven-plugin.version>
         <rocksdb.version>9.11.2</rocksdb.version>
         <caffeine.version>3.2.4</caffeine.version>
         <maven-shade-plugin.version>3.5.3</maven-shade-plugin.version>

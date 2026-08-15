@@ -7,15 +7,20 @@ A column is a UCC candidate as long as no value appears in more than one row. Th
 ## Architecture
 
 ```
-    CSVs                 Kafka                       Consumer
-  ┌───────┐    ┌────────────────────────┐    ┌──────────────────┐
-  │ *.csv │──▶ │ debezium.ucc_ind       │──▶ │ RocksDB          │
-  └───────┘    │ (InvertedIndexDelta)   │    │ value-frequency  │
-   Producer    └────────────────────────┘    │ + UCC oracle     │
+    CSVs                 Kafka                       Consumer              Master Node
+  ┌───────┐    ┌────────────────────────┐    ┌──────────────────┐    ┌──────────────────┐
+  │ *.csv │──▶ │ debezium.ucc_ind       │──▶ │ RocksDB          │──▶ │ gRPC Service     │
+  └───────┘    │ (InvertedIndexDelta)   │    │ value-frequency  │    │ (Aggregator)     │
+   Producer    └────────────────────────┘    │ + UCC oracle     │    └──────────────────┘
                                               └──────────────────┘
 ```
 
 Each Kafka message is keyed by the *value* string and carries a `file_id`, a `column_id → signed_count` map (so inserts and deletes net out across a batch), and is encoded as protobuf. To exercise the delete path end-to-end, the producer synthesizes a small fraction of CDC-style deletes (some lagged across batches, some within the same batch).
+
+## Components
+
+### Master Node
+The Master Node (`kafka-master`) runs a gRPC service that aggregates partition summaries from all consumer instances. Each consumer periodically reports its partition state (file and column UCC candidates with violation counts) to the master node, which consolidates these reports to provide a global view of the system. The master node is essential for coordinating across multiple consumer partitions and generating final UCC determination across the entire dataset.
 
 ## Prerequisites
 
@@ -24,39 +29,53 @@ Each Kafka message is keyed by the *value* string and carries a `file_id`, a `co
 
 ## Running it
 
-Start Kafka, start the consumer, then run the producer once per dataset.
+Start Kafka, start the master node, start the consumer(s), then run the producer once per dataset.
 
 ```bash
 # 1. Kafka broker
 cd src/modules/kafka
 docker compose up -d
 
-# 2. Consumer (joins group link-monitor-group, persists state to a Docker volume)
+# 2. Master Node (gRPC server aggregating partition summaries)
+cd ../kafka-master
+docker compose up -d
+docker logs -f link-monitor-master    # optional: watch logs
+
+# 3. Consumer (joins group link-monitor-group, persists state to a Docker volume)
 cd ../kafka-consumer
 docker compose up
 docker logs -f link-monitor-consumer    # use -d above; if you want to watch
 
-# 3. Producer — place CSVs under ./data (or pass -DdataDir=<path>)
+# 4. Producer — place CSVs under ./data (or pass -DdataDir=<path>)
 cd ../kafka-producer
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
 ```
 
-Tear everything down with `docker compose down` in each of `kafka/` and `kafka-consumer/`.
+Tear everything down with `docker compose down` in each of `kafka/`, `kafka-master/`, and `kafka-consumer/`.
 
 ## Rerun from scratch
 
 To swap in a new dataset (or replay the algorithm from offset zero), wipe the consumer's RocksDB volume and recreate the Kafka topic. The producer recreates the topic on its next run.
 
 ```bash
-# Wipe consumer state (RocksDB lives in a named Docker volume)
-cd src/modules/kafka-consumer
+# Stop and remove containers
+cd src/modules/kafka-master
+docker compose down
+
+cd ../kafka-consumer
 docker compose down -v
-docker compose up -d
 
 # Drop the Kafka topic so it gets recreated empty
 docker exec kafka /opt/kafka/bin/kafka-topics.sh \
     --bootstrap-server localhost:9092 \
     --delete --topic debezium.ucc_ind
+
+# Restart master node and consumer
+cd ../kafka-master
+docker compose up -d
+
+cd ../kafka-consumer
+docker compose up -d
 
 # Re-run the producer with the new dataset
 cd ../kafka-producer
