@@ -2,6 +2,9 @@ package com.linkmonitor.kafka.consumer.handler;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitionData;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -51,6 +54,48 @@ public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
                     tp, uccs.size(), total[0],
                     uccs.isEmpty() ? "none" : String.join(", ", uccs));
         }
+    }
+
+    /**
+     * Builds one partition summary message to be sent to the master node.
+     * Uses direct file and column IDs to minimize message size.
+     */
+    public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
+                                                                  Map<Long, Integer> violations) {
+        Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
+
+        for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
+            long packed = entry.getKey();
+            int fileId = (int) (packed >>> 32);
+            int colId = (int) (packed & 0xFFFFFFFFL);
+            int count = entry.getValue();
+
+            // if (count <= 0) continue;
+
+            byFile.computeIfAbsent(fileId, k -> new HashMap<>())
+                    .merge(colId, count, Integer::sum);
+        }
+
+        AggregatedUccPartitionData.Builder builder = AggregatedUccPartitionData.newBuilder()
+                .setPartitionId(tp.partition())
+                .setSnapshotTimeMs(System.currentTimeMillis());
+
+        for (Map.Entry<Integer, Map<Integer, Integer>> fileEntry : byFile.entrySet()) {
+            FileViolationSummary.Builder fileBuilder = FileViolationSummary.newBuilder()
+                    .setFileId(fileEntry.getKey());
+
+            for (Map.Entry<Integer, Integer> colEntry : fileEntry.getValue().entrySet()) {
+                fileBuilder.addViolations(
+                        ColumnViolation.newBuilder()
+                                .setColumnId(colEntry.getKey())
+                                .setNumber(colEntry.getValue())
+                                .build());
+            }
+
+            builder.addSnapshot(fileBuilder.build());
+        }
+
+        return builder.build();
     }
 
     @Override
