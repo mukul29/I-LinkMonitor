@@ -9,6 +9,8 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringSerializer;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -31,6 +33,13 @@ public class Producer {
     // Override via -DdataDir=<path> when invoking mvn exec:java
     private static final String DATA_DIR =
             System.getProperty("dataDir", "../../../data/TPCH");
+
+    // Master node that resolves file/column ids back to names — override with
+    // -DmasterHost/-DmasterPort or MASTER_GRPC_HOST/MASTER_GRPC_PORT.
+    private static final String MASTER_HOST = System.getProperty("masterHost",
+            System.getenv().getOrDefault("MASTER_GRPC_HOST", "localhost"));
+    private static final int MASTER_PORT = Integer.parseInt(System.getProperty("masterPort",
+            System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051")));
 
     private static final int    BATCH_SIZE       = 1_000;
     private static final double DELETE_RATE      = 0.1;
@@ -148,7 +157,7 @@ public class Producer {
         // TODO: emit row-oriented events to TOPIC_FD here once the FD payload shape is finalized.
 
         producer.flush();
-        System.out.printf("  [%10s] batch %4d: %d inserts | %d lagged | %d same-batch → %d delta msgs%n",
+        System.out.printf("  [%10s] batch %4d: %d inserts | %d lagged | %d same-batch -> %d delta msgs%n",
                 s.tableName, s.batchNum, batch.size(), laggedDeletes.size(), sameBatchDeletes.size(), sent);
     }
 
@@ -163,6 +172,40 @@ public class Producer {
             if (colId == null) continue;   // shouldn't happen, but be defensive on schema drift
             deltas.computeIfAbsent(cell.getValue(), v -> new LinkedHashMap<>())
                   .merge(colId, sign, Integer::sum);
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Catalog — the id -> name mapping only the producer knows
+    // ---------------------------------------------------------------------------
+
+    /** Snapshots every open stream's file name and CSV headers for the master node. */
+    private static MasterCatalogProto.CatalogSnapshot buildCatalog(List<TableStream> streams) {
+        MasterCatalogProto.CatalogSnapshot.Builder snapshot =
+                MasterCatalogProto.CatalogSnapshot.newBuilder().setProducerId(producerId());
+
+        for (TableStream s : streams) {
+            MasterCatalogProto.FileMetadata.Builder file = MasterCatalogProto.FileMetadata.newBuilder()
+                    .setFileId(s.fileId)
+                    .setFileName(s.fileName);
+
+            for (Map.Entry<String, Integer> column : s.columnIds.entrySet()) {
+                file.addColumns(MasterCatalogProto.ColumnMetadata.newBuilder()
+                        .setColumnId(column.getValue())
+                        .setName(column.getKey()));
+            }
+
+            snapshot.addFiles(file);
+        }
+
+        return snapshot.build();
+    }
+
+    private static String producerId() {
+        try {
+            return "kafka-producer@" + InetAddress.getLocalHost().getHostName();
+        } catch (UnknownHostException e) {
+            return "kafka-producer";
         }
     }
 
@@ -223,13 +266,21 @@ public class Producer {
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,   StringSerializer.class.getName());
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, InvertedIndexDeltaSerializer.class.getName());
 
-        // TODO: publish file/column metadata (file_id -> path, column_id -> header name)
-        //       to a master topic so consumers can resolve the integer ids.
         List<TableStream> streams = new ArrayList<>();
         for (int fileId = 0; fileId < csvFiles.size(); fileId++) {
             streams.add(new TableStream(csvFiles.get(fileId), fileId, BATCH_SIZE, SEED));
         }
-        System.out.printf("%nInterleaving %d table(s) → %s%n%n", streams.size(), TOPIC_UCC_IND);
+
+        // Hand the master the id -> name mapping before any deltas go out, so its
+        // very first aggregate log can name files and columns.
+        CatalogClient catalogClient = new CatalogClient(MASTER_HOST, MASTER_PORT);
+        try {
+            catalogClient.register(buildCatalog(streams));
+        } finally {
+            catalogClient.closeQuietly();
+        }
+
+        System.out.printf("%nInterleaving %d table(s) -> %s%n%n", streams.size(), TOPIC_UCC_IND);
 
         try (KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer = new KafkaProducer<>(props)) {
             // Round-robin: pull one batch from each open stream and flush it.

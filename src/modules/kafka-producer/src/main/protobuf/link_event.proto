@@ -17,8 +17,8 @@ message LinkEvent {
 // Aggregates +1 (insert) / -1 (delete) contributions across all rows in a batch
 // for every column where `value` appears. Same-batch insert+delete pairs cancel
 // and are not emitted. Kafka key = value (so identical values land on the same partition).
-// TODO: publish file/column metadata to a separate `master` topic so consumers
-//       can resolve file_id and column_id back to human-readable names.
+// file_id/column_id stay integers on the wire; the producer registers what they mean
+// with the master over gRPC (see master_catalog.proto). Consumers still log raw ids.
 message InvertedIndexDelta {
     string             value          = 1;
     int32              file_id        = 2;
