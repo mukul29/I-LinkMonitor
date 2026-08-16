@@ -136,7 +136,7 @@ public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
 
                 // Only write the v: key when it actually changes — most deltas don't cross
                 // the 1<->2 boundary, so the WriteBatch stays smaller.
-                if (newViolations != oldViolations) {
+                if (newViolations != oldViolations || current == null) {
                     violations.put(packed, newViolations);
                     ctx.put(UccStateKeys.violationKey(fileId, columnId),
                             UccStateKeys.encodeInt(newViolations));
