@@ -27,6 +27,7 @@ class TableStream implements Closeable {
             .build();
 
     final String tableName;
+    final String fileName;                  // e.g. "XYZ.csv" — what the master reports
     final int fileId;
     final Map<String, Integer> columnIds;   // header name -> column id (scoped per file)
     final Producer.DeletePool pool;
@@ -38,8 +39,8 @@ class TableStream implements Closeable {
     private int lineNo = 0;
 
     TableStream(Path csvPath, int fileId, int batchSize, long seed) throws IOException {
-        String fileName = csvPath.getFileName().toString();
-        this.tableName = fileName.substring(0, fileName.length() - ".csv".length());
+        this.fileName = csvPath.getFileName().toString();
+        this.tableName = this.fileName.substring(0, this.fileName.length() - ".csv".length());
         this.fileId = fileId;
         this.parser = CSVParser.parse(csvPath, StandardCharsets.UTF_8, CSV_FORMAT);
         this.iterator = parser.iterator();

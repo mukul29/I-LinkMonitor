@@ -5,10 +5,10 @@ import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
 
 import java.io.IOException;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class MasterNode {
@@ -17,8 +17,10 @@ public class MasterNode {
     private final Server server;
 
     public MasterNode(int port) {
+        Catalog catalog = new Catalog();
         this.server = ServerBuilder.forPort(port)
-                .addService(new PartitionSummaryServiceImpl())
+                .addService(new PartitionSummaryServiceImpl(catalog))
+                .addService(new CatalogServiceImpl(catalog))
                 .build();
     }
 
@@ -39,9 +41,97 @@ public class MasterNode {
         }
     }
 
+    /** Identifies one column of one file. Column ids are scoped per file, never global. */
+    record ColumnRef(int fileId, int columnId) implements Comparable<ColumnRef> {
+        private static final Comparator<ColumnRef> ORDER =
+                Comparator.comparingInt(ColumnRef::fileId).thenComparingInt(ColumnRef::columnId);
+
+        @Override
+        public int compareTo(ColumnRef other) {
+            return ORDER.compare(this, other);
+        }
+    }
+
+    /**
+     * What the integer ids in the stream mean, as registered by the producer over
+     * {@link CatalogServiceImpl}. Written once at producer startup, read on every
+     * summary log, so a plain concurrent map is enough.
+     */
+    static final class Catalog {
+        private record FileEntry(String fileName, Map<Integer, String> columnNames) {}
+
+        private final Map<Integer, FileEntry> files = new ConcurrentHashMap<>();
+
+        void register(MasterMessagesProto.CatalogSnapshot snapshot) {
+            for (MasterMessagesProto.FileMetadata file : snapshot.getFilesList()) {
+                Map<Integer, String> columnNames = new LinkedHashMap<>();
+                for (MasterMessagesProto.ColumnMetadata column : file.getColumnsList()) {
+                    columnNames.put(column.getColumnId(), column.getName());
+                }
+                files.put(file.getFileId(), new FileEntry(file.getFileName(), columnNames));
+            }
+        }
+
+        boolean isEmpty() {
+            return files.isEmpty();
+        }
+
+        /** Falls back to the raw id when the producer hasn't registered (yet). */
+        String fileName(int fileId) {
+            FileEntry entry = files.get(fileId);
+            return entry == null ? "file#" + fileId : entry.fileName();
+        }
+
+        String columnName(int fileId, int columnId) {
+            FileEntry entry = files.get(fileId);
+            String name = entry == null ? null : entry.columnNames().get(columnId);
+            return name == null ? "col#" + columnId : name;
+        }
+
+        /** e.g. {@code "XYZ.csv, Age"}. */
+        String label(int fileId, int columnId) {
+            return fileName(fileId) + ":" + columnName(fileId, columnId);
+        }
+    }
+
+    static class CatalogServiceImpl extends CatalogServiceGrpc.CatalogServiceImplBase {
+        private final Catalog catalog;
+
+        CatalogServiceImpl(Catalog catalog) {
+            this.catalog = catalog;
+        }
+
+        @Override
+        public void registerCatalog(
+                MasterMessagesProto.CatalogSnapshot request,
+                StreamObserver<MasterMessagesProto.Ack> responseObserver) {
+
+            catalog.register(request);
+            System.out.println("[master] catalog registered by " + request.getProducerId()
+                    + " — " + request.getFilesCount() + " file(s)");
+            for (MasterMessagesProto.FileMetadata file : request.getFilesList()) {
+                System.out.println("  file=" + file.getFileId() + " -> " + file.getFileName()
+                        + " (" + file.getColumnsCount() + " columns)");
+            }
+
+            MasterMessagesProto.Ack ack = MasterMessagesProto.Ack.newBuilder()
+                    .setAccepted(true)
+                    .setMessage("catalog recorded")
+                    .build();
+
+            responseObserver.onNext(ack);
+            responseObserver.onCompleted();
+        }
+    }
+
     static class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.PartitionSummaryServiceImplBase {
         private final Map<Integer, MasterMessagesProto.AggregatedUccPartitionData> latestByPartition =
                 new ConcurrentHashMap<>();
+        private final Catalog catalog;
+
+        PartitionSummaryServiceImpl(Catalog catalog) {
+            this.catalog = catalog;
+        }
 
         @Override
         public void reportPartitionSummary(
@@ -53,10 +143,11 @@ public class MasterNode {
 
             for (int i = 0; i < request.getSnapshotCount(); i++) {
                 MasterMessagesProto.FileViolationSummary fileSummary = request.getSnapshot(i);
-                System.out.println("  file=" + fileSummary.getFileId());
+                int fileId = fileSummary.getFileId();
+                System.out.println("  file=" + catalog.fileName(fileId));
                 for (int j = 0; j < fileSummary.getViolationsCount(); j++) {
                     MasterMessagesProto.ColumnViolation violation = fileSummary.getViolations(j);
-                    System.out.println("    column=" + violation.getColumnId()
+                    System.out.println("    column=" + catalog.columnName(fileId, violation.getColumnId())
                             + " number=" + violation.getNumber());
                 }
             }
@@ -76,31 +167,30 @@ public class MasterNode {
 
         /**
          * Combines the latest snapshot data from every partition, summing violation
-         * counts per column. A column is a valid (current) UCC only if the total
-         * violation count across ALL partitions and ALL files is exactly 0.
+         * counts per (file, column). A column is a valid (current) UCC only if the
+         * total violation count across ALL partitions is exactly 0.
          */
         private void logCurrentUccs() {
-            Map<Integer, Long> violationTotals = new TreeMap<>();
-            Set<Integer> allColumns = new TreeSet<>();
+            Map<ColumnRef, Long> violationTotals = new TreeMap<>();
 
             for (MasterMessagesProto.AggregatedUccPartitionData partitionData : latestByPartition.values()) {
                 for (MasterMessagesProto.FileViolationSummary fileSummary : partitionData.getSnapshotList()) {
                     for (MasterMessagesProto.ColumnViolation violation : fileSummary.getViolationsList()) {
-                        int column = violation.getColumnId();
-                        allColumns.add(column);
-                        violationTotals.merge(column, (long) violation.getNumber(), Long::sum);
+                        ColumnRef ref = new ColumnRef(fileSummary.getFileId(), violation.getColumnId());
+                        violationTotals.merge(ref, (long) violation.getNumber(), Long::sum);
                     }
                 }
             }
 
             System.out.println("[master] ==== current UCCs (combined across " + latestByPartition.size()
-                    + " partition(s)) ====");
+                    + " partition(s)) ===="
+                    + (catalog.isEmpty() ? "  [no catalog registered — showing raw ids]" : ""));
 
             boolean foundUcc = false;
-            for (Integer column : allColumns) {
-                long totalViolations = violationTotals.getOrDefault(column, 0L);
-                if (totalViolations == 0) {
-                    System.out.println("[master] UCC: " + column);
+            for (Map.Entry<ColumnRef, Long> entry : violationTotals.entrySet()) {
+                if (entry.getValue() == 0) {
+                    ColumnRef ref = entry.getKey();
+                    System.out.println("[master] UCC candidate: " + catalog.label(ref.fileId(), ref.columnId()));
                     foundUcc = true;
                 }
             }

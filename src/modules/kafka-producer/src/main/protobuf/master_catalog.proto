@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+option java_package = "com.linkmonitor.kafka.producer";
+option java_outer_classname = "MasterCatalogProto";
+option java_multiple_files = false;
+
+// Mirror of the catalog half of kafka-master/src/main/proto/master_messages.proto.
+// Message/field/service/method names here ARE the gRPC wire contract - keep both
+// files in sync when either side changes.
+
+message ColumnMetadata {
+  int32 column_id = 1;
+  string name = 2;        // CSV header, e.g. "Age"
+}
+
+message FileMetadata {
+  int32 file_id = 1;
+  string file_name = 2;   // e.g. "XYZ.csv"
+  repeated ColumnMetadata columns = 3;
+}
+
+message CatalogSnapshot {
+  string producer_id = 1;
+  repeated FileMetadata files = 2;
+}
+
+message Ack {
+  bool accepted = 1;
+  string message = 2;
+}
+
+service CatalogService {
+  rpc RegisterCatalog (CatalogSnapshot) returns (Ack);
+}

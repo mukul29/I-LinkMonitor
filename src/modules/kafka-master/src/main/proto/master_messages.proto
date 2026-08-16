@@ -24,6 +24,32 @@ message Ack {
   string message = 2;
 }
 
+// ---------------------------------------------------------------------------
+// Catalog — what the integer ids in the Kafka stream actually mean.
+// Only the producer reads the CSV headers, so only the producer can supply it.
+// ---------------------------------------------------------------------------
+
+message ColumnMetadata {
+  int32 column_id = 1;
+  string name = 2;        // CSV header, e.g. "Age"
+}
+
+message FileMetadata {
+  int32 file_id = 1;
+  string file_name = 2;   // e.g. "XYZ.csv"
+  repeated ColumnMetadata columns = 3;
+}
+
+message CatalogSnapshot {
+  string producer_id = 1;
+  repeated FileMetadata files = 2;
+}
+
 service PartitionSummaryService {
   rpc ReportPartitionSummary (AggregatedUccPartitionData) returns (Ack);
+}
+
+// Called once by the producer at startup, before it publishes any deltas.
+service CatalogService {
+  rpc RegisterCatalog (CatalogSnapshot) returns (Ack);
 }
