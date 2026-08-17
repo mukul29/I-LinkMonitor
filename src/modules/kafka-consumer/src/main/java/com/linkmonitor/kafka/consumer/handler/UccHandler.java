@@ -118,8 +118,23 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
             long packed = UccStateKeys.packId(fileId, columnId);
 
             try {
-                int oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
-                int newCount = Math.max(0, oldCount + delta); // guard against underflow
+                // The authoritative frequency has already been updated by FrequencyProcessor and
+                // recorded into the WriteContext. Consume that recorded transition instead of
+                // reading and updating the count again.
+                com.linkmonitor.kafka.consumer.store.FrequencyTransition t = ctx.getTransition(countKey);
+
+                int oldCount;
+                int newCount;
+                if (t != null) {
+                    oldCount = t.oldCount;
+                    newCount = t.newCount;
+                } else {
+                    // Fallback (shouldn't happen): read directly from store and compute as before.
+                    oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
+                    newCount = Math.max(0, oldCount + delta);
+                    // Ensure the count is staged so later readers see it (defensive).
+                    ctx.put(countKey, UccStateKeys.encodeInt(newCount));
+                }
 
                 Integer current = violations.get(packed);
                 int oldViolations = current == null ? 0 : current;
@@ -131,8 +146,6 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 } else if (oldCount > 1 && newCount <= 1) {
                     newViolations--;
                 }
-
-                ctx.put(countKey, UccStateKeys.encodeInt(newCount));
 
                 // Only write the v: key when it actually changes — most deltas don't cross
                 // the 1<->2 boundary, so the WriteBatch stays smaller.

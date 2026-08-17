@@ -11,7 +11,7 @@ import static org.junit.Assert.assertEquals;
 public class CompositeTopicHandlerTest {
 
     @Test
-    public void dispatchesToBothHandlersWithoutParsingInnerHandlers() {
+    public void dispatchesToBothHandlersWithoutParsingInnerHandlers() throws Exception {
         // Build a sample InvertedIndexDelta message
         LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
                 .setValue("v1")
@@ -51,11 +51,20 @@ public class CompositeTopicHandlerTest {
 
         CompositeTopicHandler composite = new CompositeTopicHandler(uccStub, indStub);
 
-        ConsumerRecord<String, byte[]> rawRecord = new ConsumerRecord<>("debezium.ucc_ind", 0, 5L, "v1", raw);
+        // Create a minimal WriteContext backed by a temp StateStore so FrequencyProcessor can run.
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("state-test-");
+        com.linkmonitor.kafka.consumer.store.StateStore store = new com.linkmonitor.kafka.consumer.store.StateStore(tmp.toAbsolutePath().toString());
+        com.linkmonitor.kafka.consumer.store.ReadCache cache = new com.linkmonitor.kafka.consumer.store.ReadCache(1000);
+        java.util.Map<Long, Integer> violations = new java.util.HashMap<>();
+        try (com.linkmonitor.kafka.consumer.store.WriteContext ctx = new com.linkmonitor.kafka.consumer.store.WriteContext(store, cache, violations)) {
+            ConsumerRecord<String, byte[]> rawRecord = new ConsumerRecord<>("debezium.ucc_ind", 0, 5L, "v1", raw);
 
-        composite.dispatch(rawRecord, null);
+            composite.dispatch(rawRecord, ctx);
 
-        assertEquals(1, uccCount.get());
-        assertEquals(1, indCount.get());
+            assertEquals(1, uccCount.get());
+            assertEquals(1, indCount.get());
+        } finally {
+            store.close();
+        }
     }
 }
