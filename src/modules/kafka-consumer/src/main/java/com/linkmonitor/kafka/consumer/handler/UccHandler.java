@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class UccIndHandler extends TopicHandler<InvertedIndexDelta> {
+public class UccHandler extends TopicHandler<InvertedIndexDelta> {
 
     /** Scans the v: keyspace once into an in-memory map for fast per-batch access. */
     public static Map<Long, Integer> loadViolations(StateStore store) throws RocksDBException {
