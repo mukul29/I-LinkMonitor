@@ -7,6 +7,8 @@ import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
+import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
+import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
@@ -121,20 +123,11 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 // The authoritative frequency has already been updated by FrequencyProcessor and
                 // recorded into the WriteContext. Consume that recorded transition instead of
                 // reading and updating the count again.
-                com.linkmonitor.kafka.consumer.store.FrequencyTransition t = ctx.getTransition(countKey);
+                FrequencyTransition t = Objects.requireNonNull(ctx.getTransition(countKey),
+                        "Expected FrequencyTransition for count key");
 
-                int oldCount;
-                int newCount;
-                if (t != null) {
-                    oldCount = t.oldCount;
-                    newCount = t.newCount;
-                } else {
-                    // Fallback (shouldn't happen): read directly from store and compute as before.
-                    oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
-                    newCount = Math.max(0, oldCount + delta);
-                    // Ensure the count is staged so later readers see it (defensive).
-                    ctx.put(countKey, UccStateKeys.encodeInt(newCount));
-                }
+                int oldCount = t.oldCount;
+                int newCount = t.newCount;
 
                 Integer current = violations.get(packed);
                 int oldViolations = current == null ? 0 : current;
