@@ -7,6 +7,8 @@ import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
+import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
+import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
@@ -118,8 +120,14 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
             long packed = UccStateKeys.packId(fileId, columnId);
 
             try {
-                int oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
-                int newCount = Math.max(0, oldCount + delta); // guard against underflow
+                // The authoritative frequency has already been updated by FrequencyProcessor and
+                // recorded into the WriteContext. Consume that recorded transition instead of
+                // reading and updating the count again.
+                FrequencyTransition t = Objects.requireNonNull(ctx.getTransition(countKey),
+                        "Expected FrequencyTransition for count key");
+
+                int oldCount = t.oldCount;
+                int newCount = t.newCount;
 
                 Integer current = violations.get(packed);
                 int oldViolations = current == null ? 0 : current;
@@ -131,8 +139,6 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 } else if (oldCount > 1 && newCount <= 1) {
                     newViolations--;
                 }
-
-                ctx.put(countKey, UccStateKeys.encodeInt(newCount));
 
                 // Only write the v: key when it actually changes — most deltas don't cross
                 // the 1<->2 boundary, so the WriteBatch stays smaller.

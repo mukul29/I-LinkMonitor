@@ -25,6 +25,10 @@ public final class WriteContext implements AutoCloseable {
     private final Map<Long, Integer> violations;
     private long offset = StateStore.NO_OFFSET;
 
+    // Transient frequency transitions recorded during processing of a single poll batch.
+    // Keyed by the COUNT key bytes wrapped in a ByteBuffer for efficient lookup.
+    private final java.util.Map<java.nio.ByteBuffer, FrequencyTransition> transitions = new java.util.HashMap<>();
+
     public WriteContext(StateStore store, ReadCache readCache, Map<Long, Integer> violations) {
         this.store = store;
         this.batch = new WriteBatch();
@@ -39,6 +43,16 @@ public final class WriteContext implements AutoCloseable {
         byte[] value = store.get(key);
         readCache.put(key, value == null ? ReadCache.MISSING : value);
         return value;
+    }
+
+    /** Record a frequency transition for a COUNT key (old->ne). */
+    public void recordTransition(byte[] key, int oldCount, int ne) {
+        transitions.put(java.nio.ByteBuffer.wrap(key), new FrequencyTransition(oldCount, ne));
+    }
+
+    /** Get the recorded frequency transition for a COUNT key, or null if none. */
+    public FrequencyTransition getTransition(byte[] key) {
+        return transitions.get(java.nio.ByteBuffer.wrap(key));
     }
 
     /** Stage a write into the batch and keep the read cache coherent. */

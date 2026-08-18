@@ -26,8 +26,15 @@ public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
 
     @Override
     protected void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
+        try {
+            // Perform shared frequency updates and record transitions for handlers to consume.
+            FrequencyProcessor.process(record.value(), ctx);
+        } catch (org.rocksdb.RocksDBException e) {
+            throw new RuntimeException("Failed to update shared frequency", e);
+        }
+
         // Forward the same typed record to both handlers. Handlers are in the same package
-        // so protected handle() can be invoked directly.
+        // so protected handle() can be invoked directly. They will consume transitions from ctx.
         first.handle(record, ctx);
         second.handle(record, ctx);
     }
