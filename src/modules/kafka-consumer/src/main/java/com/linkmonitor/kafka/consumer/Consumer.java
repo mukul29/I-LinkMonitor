@@ -23,6 +23,21 @@ public class Consumer {
         List<ConsumerWorker> workers = new ArrayList<>(numThreads);
         List<Thread> threads = new ArrayList<>(numThreads);
 
+        // Fetch catalog from master and initialize handler factory with registry
+        String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "host.docker.internal");
+        int masterPort = Integer.parseInt(System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051"));
+        CatalogClient catalogClient = new CatalogClient(masterHost, masterPort);
+        AttributeRegistry registry = null;
+        try {
+            var snap = catalogClient.getCatalog();
+            registry = AttributeRegistry.fromCatalog(snap);
+        } finally {
+            catalogClient.closeQuietly();
+        }
+
+        // initialize handlers with registry
+        com.linkmonitor.kafka.consumer.handler.HandlerFactory.init(registry);
+
         for (int i = 0; i < numThreads; i++) {
             ConsumerWorker worker = new ConsumerWorker(i, bootstrapServers, groupId, stateDir, TOPICS);
             workers.add(worker);

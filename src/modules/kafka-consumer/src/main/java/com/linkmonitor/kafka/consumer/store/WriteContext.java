@@ -23,17 +23,20 @@ public final class WriteContext implements AutoCloseable {
     private final WriteBatch batch;
     private final ReadCache readCache;
     private final Map<Long, Integer> violations;
+    private final java.util.Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing;
     private long offset = StateStore.NO_OFFSET;
 
     // Transient frequency transitions recorded during processing of a single poll batch.
     // Keyed by the COUNT key bytes wrapped in a ByteBuffer for efficient lookup.
     private final java.util.Map<java.nio.ByteBuffer, FrequencyTransition> transitions = new java.util.HashMap<>();
 
-    public WriteContext(StateStore store, ReadCache readCache, Map<Long, Integer> violations) {
+    public WriteContext(StateStore store, ReadCache readCache, Map<Long, Integer> violations,
+                        java.util.Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing) {
         this.store = store;
         this.batch = new WriteBatch();
         this.readCache = readCache;
         this.violations = violations;
+        this.pairMissing = pairMissing;
     }
 
     /** Read a key from the durable store, falling back to RocksDB on cache miss. */
@@ -43,6 +46,17 @@ public final class WriteContext implements AutoCloseable {
         byte[] value = store.get(key);
         readCache.put(key, value == null ? ReadCache.MISSING : value);
         return value;
+    }
+
+    /** Scans a key range via the backing StateStore. */
+    public void scan(byte[] fromKey, byte[] toKeyExclusive, java.util.function.BiConsumer<byte[], byte[]> visitor)
+            throws RocksDBException {
+        store.scan(fromKey, toKeyExclusive, visitor);
+    }
+
+    /** In-memory view of the partition's IND pairMissing counters. */
+    public java.util.Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing() {
+        return pairMissing;
     }
 
     /** Record a frequency transition for a COUNT key (old->ne). */
@@ -83,6 +97,12 @@ public final class WriteContext implements AutoCloseable {
         }
         store.write(batch);
         batch.clear();
+    }
+
+    /** Delete a key from the batch and mark cache as missing. */
+    public void delete(byte[] key) throws RocksDBException {
+        batch.delete(key);
+        readCache.put(key, ReadCache.MISSING);
     }
 
     @Override

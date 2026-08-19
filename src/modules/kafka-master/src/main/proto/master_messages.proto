@@ -1,5 +1,7 @@
 syntax = "proto3";
 
+import "google/protobuf/empty.proto";
+
 option java_package = "com.linkmonitor.master";
 option java_outer_classname = "MasterMessagesProto";
 
@@ -13,10 +15,21 @@ message FileViolationSummary {
   repeated ColumnViolation violations = 2;
 }
 
+// IND pair summary for one directed (source -> target)
+message IndPair {
+  int32 source_file_id = 1;
+  int32 source_column_id = 2;
+  int32 target_file_id = 3;
+  int32 target_column_id = 4;
+  int32 number = 5;
+}
+
 message AggregatedUccPartitionData {
   int32 partition_id = 1;
   repeated FileViolationSummary snapshot = 2;
   int64 snapshot_time_ms = 3;
+  // Partition-local IND contribution: directed pairMissing counts
+  repeated IndPair ind_snapshot = 4;
 }
 
 message Ack {
@@ -52,4 +65,6 @@ service PartitionSummaryService {
 // Called once by the producer at startup, before it publishes any deltas.
 service CatalogService {
   rpc RegisterCatalog (CatalogSnapshot) returns (Ack);
+  // Consumers call this to fetch the complete catalog snapshot.
+  rpc GetCatalog (google.protobuf.Empty) returns (CatalogSnapshot);
 }

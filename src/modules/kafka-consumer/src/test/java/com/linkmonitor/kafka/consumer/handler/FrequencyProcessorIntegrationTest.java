@@ -30,9 +30,11 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations);
+            Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
+            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
-            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new IndHandler());
+            com.linkmonitor.kafka.consumer.AttributeRegistry registry = com.linkmonitor.kafka.consumer.AttributeRegistry.fromCatalog(com.linkmonitor.kafka.consumer.MasterCatalogProto.CatalogSnapshot.getDefaultInstance());
+            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new com.linkmonitor.kafka.consumer.handler.IndHandler(registry));
 
             // 0 -> 1
             LinkEventProto.InvertedIndexDelta msg1 = LinkEventProto.InvertedIndexDelta.newBuilder()
@@ -110,9 +112,11 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations);
+            Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
+            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
-            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new IndHandler());
+            com.linkmonitor.kafka.consumer.AttributeRegistry registry = com.linkmonitor.kafka.consumer.AttributeRegistry.fromCatalog(com.linkmonitor.kafka.consumer.MasterCatalogProto.CatalogSnapshot.getDefaultInstance());
+            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new com.linkmonitor.kafka.consumer.handler.IndHandler(registry));
 
             LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
                     .setValue("x")
