@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+import "google/protobuf/empty.proto";
+
+option java_package = "com.linkmonitor.kafka.consumer";
+option java_outer_classname = "MasterCatalogProto";
+option java_multiple_files = false;
+
+message ColumnMetadata {
+  int32 column_id = 1;
+  string name = 2;        // CSV header, e.g. "Age"
+}
+
+message FileMetadata {
+  int32 file_id = 1;
+  string file_name = 2;   // e.g. "XYZ.csv"
+  repeated ColumnMetadata columns = 3;
+}
+
+message CatalogSnapshot {
+  string producer_id = 1;
+  repeated FileMetadata files = 2;
+}
+
+service CatalogService {
+  rpc GetCatalog (google.protobuf.Empty) returns (CatalogSnapshot);
+}

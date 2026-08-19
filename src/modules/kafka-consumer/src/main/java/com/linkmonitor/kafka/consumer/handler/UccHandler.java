@@ -63,7 +63,8 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
      * Uses direct file and column IDs to minimize message size.
      */
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
-                                                                  Map<Long, Integer> violations) {
+                                                                  Map<Long, Integer> violations,
+                                                                  Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing) {
         Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
@@ -95,6 +96,21 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
             }
 
             builder.addSnapshot(fileBuilder.build());
+        }
+
+        // Add IND pairMissing snapshot
+        if (pairMissing != null) {
+            for (Map.Entry<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> e : pairMissing.entrySet()) {
+                com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef pr = e.getKey();
+                int num = e.getValue();
+                builder.addIndSnapshot(com.linkmonitor.kafka.consumer.MasterPartitionProto.IndPair.newBuilder()
+                        .setSourceFileId(pr.srcFile)
+                        .setSourceColumnId(pr.srcCol)
+                        .setTargetFileId(pr.tgtFile)
+                        .setTargetColumnId(pr.tgtCol)
+                        .setNumber(num)
+                        .build());
+            }
         }
 
         return builder.build();

@@ -72,6 +72,24 @@ public class MasterNode {
             }
         }
 
+        MasterMessagesProto.CatalogSnapshot toSnapshot() {
+            MasterMessagesProto.CatalogSnapshot.Builder builder = MasterMessagesProto.CatalogSnapshot.newBuilder();
+            builder.setProducerId("");
+            for (Map.Entry<Integer, FileEntry> e : files.entrySet()) {
+                MasterMessagesProto.FileMetadata.Builder fb = MasterMessagesProto.FileMetadata.newBuilder()
+                        .setFileId(e.getKey())
+                        .setFileName(e.getValue().fileName());
+                for (Map.Entry<Integer, String> col : e.getValue().columnNames().entrySet()) {
+                    fb.addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
+                            .setColumnId(col.getKey())
+                            .setName(col.getValue())
+                            .build());
+                }
+                builder.addFiles(fb.build());
+            }
+            return builder.build();
+        }
+
         boolean isEmpty() {
             return files.isEmpty();
         }
@@ -120,6 +138,15 @@ public class MasterNode {
                     .build();
 
             responseObserver.onNext(ack);
+            responseObserver.onCompleted();
+        }
+
+        @Override
+        public void getCatalog(
+                com.google.protobuf.Empty request,
+                io.grpc.stub.StreamObserver<MasterMessagesProto.CatalogSnapshot> responseObserver) {
+            MasterMessagesProto.CatalogSnapshot snap = catalog.toSnapshot();
+            responseObserver.onNext(snap);
             responseObserver.onCompleted();
         }
     }
