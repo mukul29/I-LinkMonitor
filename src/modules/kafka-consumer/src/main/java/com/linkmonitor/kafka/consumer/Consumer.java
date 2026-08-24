@@ -1,4 +1,5 @@
 package com.linkmonitor.kafka.consumer;
+import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +37,7 @@ public class Consumer {
         }
 
         // initialize handlers with registry
-        com.linkmonitor.kafka.consumer.handler.HandlerFactory.init(registry);
+        HandlerFactory.init(registry);
 
         for (int i = 0; i < numThreads; i++) {
             ConsumerWorker worker = new ConsumerWorker(i, bootstrapServers, groupId, stateDir, TOPICS);
