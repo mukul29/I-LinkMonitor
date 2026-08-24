@@ -7,6 +7,7 @@ import com.linkmonitor.kafka.consumer.MasterCatalogProto.CatalogSnapshot;
 import com.linkmonitor.kafka.consumer.MasterCatalogProto.FileMetadata;
 import com.linkmonitor.kafka.consumer.AttributeRegistry;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
+import com.linkmonitor.kafka.consumer.util.AttributeIdUtils;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import org.rocksdb.RocksDBException;
@@ -92,8 +93,8 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
         // For every Y in present: decrement pairMissing(Y,X)
         for (long packed : present) {
-            int yf = (int) (packed >>> 32);
-            int yc = (int) (packed & 0xFFFFFFFFL);
+            int yf = AttributeUtils.unpackFileId(packed);
+            int yc = AttributeUtils.unpackColumnId(packed);
             if (yf == fileId && yc == columnId) continue; // skip self
             // decrement pairMissing(Y -> X)
             int old = UccStateKeys.decodeInt(ctx.get(UccStateKeys.pairMissingKey(yf, yc, fileId, columnId)));
@@ -110,7 +111,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         // For every registered Y not in present and not X: increment pairMissing(X,Y)
         for (AttributeRegistry.Attribute attr : registry.allAttributes()) {
             if (attr.fileId == fileId && attr.columnId == columnId) continue; // skip self
-            long packed = AttributeRegistry.pack(attr.fileId, attr.columnId);
+            long packed = AttributeIdUtils.pack(attr.fileId, attr.columnId);
             if (present.contains(packed)) continue; // already present
             // increment pairMissing(X -> Y)
             int old = UccStateKeys.decodeInt(ctx.get(UccStateKeys.pairMissingKey(fileId, columnId, attr.fileId, attr.columnId)));
@@ -130,8 +131,8 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
         // For every Y in present where Y != X: increment pairMissing(Y,X)
         for (long packed : present) {
-            int yf = (int) (packed >>> 32);
-            int yc = (int) (packed & 0xFFFFFFFFL);
+            int yf = AttributeIdUtils.unpackFileId(packed);
+            int yc = AttributeIdUtils.unpackColumnId(packed);
             if (yf == fileId && yc == columnId) continue;
             int old = UccStateKeys.decodeInt(ctx.get(UccStateKeys.pairMissingKey(yf, yc, fileId, columnId)));
             int ne = old + 1;
@@ -143,7 +144,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         // For every registered Y not in present and not X: decrement pairMissing(X,Y)
         for (AttributeRegistry.Attribute attr : registry.allAttributes()) {
             if (attr.fileId == fileId && attr.columnId == columnId) continue;
-            long packed = AttributeRegistry.pack(attr.fileId, attr.columnId);
+            long packed = AttributeIdUtils.pack(attr.fileId, attr.columnId);
             if (present.contains(packed)) continue; // present means Y had the value
             // decrement pairMissing(X -> Y)
             int old = UccStateKeys.decodeInt(ctx.get(UccStateKeys.pairMissingKey(fileId, columnId, attr.fileId, attr.columnId)));
@@ -164,7 +165,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         for (AttributeRegistry.Attribute attr : registry.allAttributes()) {
             byte[] m = ctx.get(UccStateKeys.membershipKey(value, attr.fileId, attr.columnId));
             if (m != null) {
-                result.add(AttributeRegistry.pack(attr.fileId, attr.columnId));
+                result.add(AttributeIdUtils.pack(attr.fileId, attr.columnId));
             }
         }
         return result;
