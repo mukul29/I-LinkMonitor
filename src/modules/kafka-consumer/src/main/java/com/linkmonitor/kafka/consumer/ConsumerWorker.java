@@ -4,6 +4,7 @@ import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
 import com.linkmonitor.kafka.consumer.handler.TopicHandler;
 import com.linkmonitor.kafka.consumer.handler.UccHandler;
 import com.linkmonitor.kafka.consumer.handler.IndHandler;
+import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -45,7 +46,7 @@ public final class ConsumerWorker implements Runnable {
 
     private final Map<TopicPartition, StateStore> stores = new HashMap<>();
     private final Map<TopicPartition, Map<Long, Integer>> violationsMaps = new HashMap<>();
-    private final Map<TopicPartition, java.util.Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer>> pairMissingMaps = new HashMap<>();
+    private final Map<TopicPartition, Map<PairRef, Integer>> pairMissingMaps = new HashMap<>();
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
 
@@ -113,6 +114,7 @@ public final class ConsumerWorker implements Runnable {
                     for (TopicPartition tp : partitions) {
                         StateStore store = stores.remove(tp);
                         violationsMaps.remove(tp);
+                        pairMissingMaps.remove(tp);
                         readCaches.remove(tp);
                         if (store != null) {
                             store.close();

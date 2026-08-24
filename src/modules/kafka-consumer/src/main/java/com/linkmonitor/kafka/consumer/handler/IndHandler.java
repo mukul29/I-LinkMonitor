@@ -8,6 +8,7 @@ import com.linkmonitor.kafka.consumer.MasterCatalogProto.FileMetadata;
 import com.linkmonitor.kafka.consumer.AttributeRegistry;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import com.linkmonitor.kafka.consumer.store.StateStore;
 import org.rocksdb.RocksDBException;
 
 import java.nio.ByteBuffer;
@@ -170,7 +171,8 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
     }
 
     /** Loads the partition-local pairMissing map from RocksDB into an in-memory map. */
-    public static Map<PairRef, Integer> loadPairMissing(com.linkmonitor.kafka.consumer.store.StateStore store) throws org.rocksdb.RocksDBException {
+    public static Map<PairRef, Integer> loadPairMissing(StateStore store)
+            throws RocksDBException {
         Map<PairRef, Integer> result = new HashMap<>();
         byte[] from = { UccStateKeys.PAIRMISSING_PREFIX };
         byte[] to   = { (byte) (UccStateKeys.PAIRMISSING_PREFIX + 1) };

@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.google.protobuf.Empty;
+
 public class MasterNode {
     private static final int DEFAULT_PORT = 50051;
 
@@ -143,8 +145,8 @@ public class MasterNode {
 
         @Override
         public void getCatalog(
-                com.google.protobuf.Empty request,
-                io.grpc.stub.StreamObserver<MasterMessagesProto.CatalogSnapshot> responseObserver) {
+                Empty request,
+                StreamObserver<MasterMessagesProto.CatalogSnapshot> responseObserver) {
             MasterMessagesProto.CatalogSnapshot snap = catalog.toSnapshot();
             responseObserver.onNext(snap);
             responseObserver.onCompleted();

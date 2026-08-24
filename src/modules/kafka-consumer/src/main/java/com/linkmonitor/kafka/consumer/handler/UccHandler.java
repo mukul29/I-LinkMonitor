@@ -5,9 +5,11 @@ import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitionData;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.IndPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
+import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
 import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -64,7 +66,7 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
      */
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
                                                                   Map<Long, Integer> violations,
-                                                                  Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing) {
+                                                                  Map<PairRef, Integer> pairMissing) {
         Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
@@ -100,10 +102,10 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
 
         // Add IND pairMissing snapshot
         if (pairMissing != null) {
-            for (Map.Entry<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> e : pairMissing.entrySet()) {
-                com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef pr = e.getKey();
+            for (Map.Entry<PairRef, Integer> e : pairMissing.entrySet()) {
+                PairRef pr = e.getKey();
                 int num = e.getValue();
-                builder.addIndSnapshot(com.linkmonitor.kafka.consumer.MasterPartitionProto.IndPair.newBuilder()
+                builder.addIndSnapshot(IndPair.newBuilder()
                         .setSourceFileId(pr.srcFile)
                         .setSourceColumnId(pr.srcCol)
                         .setTargetFileId(pr.tgtFile)
