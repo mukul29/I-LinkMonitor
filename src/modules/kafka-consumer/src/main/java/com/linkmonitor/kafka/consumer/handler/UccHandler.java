@@ -10,6 +10,7 @@ import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.util.AttributeIdUtils;
 import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -71,8 +72,8 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
 
         for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
             long packed = entry.getKey();
-            int fileId = (int) (packed >>> 32);
-            int colId = (int) (packed & 0xFFFFFFFFL);
+            int fileId = AttributeIdUtils.unpackFileId(packed);
+            int colId = AttributeIdUtils.unpackColumnId(packed);
             int count = entry.getValue();
 
             // if (count <= 0) continue;
