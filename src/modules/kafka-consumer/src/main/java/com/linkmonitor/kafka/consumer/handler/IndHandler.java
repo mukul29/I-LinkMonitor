@@ -15,33 +15,19 @@ import org.rocksdb.RocksDBException;
 import java.nio.ByteBuffer;
 import java.util.*;
 
+import lombok.Value;
+
 /**
  * IND handler implementing unary inclusion dependency local bookkeeping per partition.
  */
 public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
-    public static final class PairRef {
-        public final int srcFile;
-        public final int srcCol;
-        public final int tgtFile;
-        public final int tgtCol;
-
-        public PairRef(int srcFile, int srcCol, int tgtFile, int tgtCol) {
-            this.srcFile = srcFile; this.srcCol = srcCol; this.tgtFile = tgtFile; this.tgtCol = tgtCol;
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (this == o) return true;
-            if (!(o instanceof PairRef)) return false;
-            PairRef p = (PairRef) o;
-            return srcFile==p.srcFile && srcCol==p.srcCol && tgtFile==p.tgtFile && tgtCol==p.tgtCol;
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(srcFile, srcCol, tgtFile, tgtCol);
-        }
+    @Value
+    public static class PairRef {
+        int srcFile;
+        int srcCol;
+        int tgtFile;
+        int tgtCol;
     }
 
     private final AttributeRegistry registry;
