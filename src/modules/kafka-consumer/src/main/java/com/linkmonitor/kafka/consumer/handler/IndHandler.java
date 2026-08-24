@@ -79,8 +79,8 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
         // For every Y in present: decrement pairMissing(Y,X)
         for (long packed : present) {
-            int yf = AttributeUtils.unpackFileId(packed);
-            int yc = AttributeUtils.unpackColumnId(packed);
+            int yf = AttributeIdUtils.unpackFileId(packed);
+            int yc = AttributeIdUtils.unpackColumnId(packed);
             if (yf == fileId && yc == columnId) continue; // skip self
             // decrement pairMissing(Y -> X)
             int old = UccStateKeys.decodeInt(ctx.get(UccStateKeys.pairMissingKey(yf, yc, fileId, columnId)));
