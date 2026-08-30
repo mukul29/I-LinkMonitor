@@ -10,7 +10,6 @@ import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
-import com.linkmonitor.kafka.consumer.util.AttributeIdUtils;
 import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -66,14 +65,14 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
      * Uses direct file and column IDs to minimize message size.
      */
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
-                                                                  Map<Long, Integer> violations,
-                                                                  Map<PairRef, Integer> pairMissing) {
+                                                                   Map<Long, Integer> violations,
+                                                                   Map<PairRef, Integer> pairMissing) {
         Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
             long packed = entry.getKey();
-            int fileId = AttributeIdUtils.unpackFileId(packed);
-            int colId = AttributeIdUtils.unpackColumnId(packed);
+            int fileId = UccStateKeys.unpackFileId(packed);
+            int colId = UccStateKeys.unpackColumnId(packed);
             int count = entry.getValue();
 
             // if (count <= 0) continue;
@@ -107,10 +106,10 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 PairRef pr = e.getKey();
                 int num = e.getValue();
                 builder.addIndSnapshot(IndPair.newBuilder()
-                        .setSourceFileId(pr.srcFile)
-                        .setSourceColumnId(pr.srcCol)
-                        .setTargetFileId(pr.tgtFile)
-                        .setTargetColumnId(pr.tgtCol)
+                        .setSourceFileId(pr.srcFile())
+                        .setSourceColumnId(pr.srcCol())
+                        .setTargetFileId(pr.tgtFile())
+                        .setTargetColumnId(pr.tgtCol())
                         .setNumber(num)
                         .build());
             }

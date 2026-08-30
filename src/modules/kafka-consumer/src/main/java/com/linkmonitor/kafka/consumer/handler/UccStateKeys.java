@@ -100,4 +100,12 @@ public final class UccStateKeys {
     public static long packId(int fileId, int colId) {
         return ((long) fileId << 32) | (colId & 0xFFFFFFFFL);
     }
+
+    public static int unpackFileId(long packed) {
+        return (int) (packed >>> 32);
+    }
+
+    public static int unpackColumnId(long packed) {
+        return (int) (packed & 0xFFFFFFFFL);
+    }
 }
