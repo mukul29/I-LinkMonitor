@@ -54,6 +54,20 @@ public class MasterNode {
         }
     }
 
+    /** Directed pairMissing(source -> target) reference between two attributes. */
+    record IndPairRef(int srcFile, int srcCol, int tgtFile, int tgtCol) implements Comparable<IndPairRef> {
+        private static final Comparator<IndPairRef> ORDER =
+                Comparator.comparingInt(IndPairRef::srcFile)
+                        .thenComparingInt(IndPairRef::srcCol)
+                        .thenComparingInt(IndPairRef::tgtFile)
+                        .thenComparingInt(IndPairRef::tgtCol);
+
+        @Override
+        public int compareTo(IndPairRef other) {
+            return ORDER.compare(this, other);
+        }
+    }
+
     /**
      * What the integer ids in the stream mean, as registered by the producer over
      * {@link CatalogServiceImpl}. Written once at producer startup, read on every
@@ -185,6 +199,10 @@ public class MasterNode {
             // latest data to see which columns are currently UCCs (0 violations everywhere).
             logCurrentUccs();
 
+            // Same combine-across-partitions idea, for unary INDs: a directed pair A -> B
+            // is a valid IND (A subseteq B) only if the summed pairMissing is 0 everywhere.
+            logCurrentInds();
+
             MasterMessagesProto.Ack ack = MasterMessagesProto.Ack.newBuilder()
                     .setAccepted(true)
                     .setMessage("summary recorded")
@@ -226,6 +244,49 @@ public class MasterNode {
 
             if (!foundUcc) {
                 System.out.println("[master] no current UCCs");
+            }
+        }
+
+        /**
+         * Combines the latest snapshot data from every partition, summing directed
+         * pairMissing(src -> tgt) contributions per attribute pair. A pair is a valid
+         * (current) unary IND — src subseteq tgt — only if the total pairMissing count
+         * across ALL partitions is exactly 0.
+         *
+         * Values are distributed across Kafka partitions by hash of the value string
+         * alone (see Producer), independent of file/column, so no single partition's
+         * local pairMissing is authoritative on its own — only the sum across every
+         * partition's latest report reflects the true global count.
+         */
+        private void logCurrentInds() {
+            Map<IndPairRef, Long> pairMissingTotals = new TreeMap<>();
+
+            for (MasterMessagesProto.AggregatedUccPartitionData partitionData : latestByPartition.values()) {
+                for (MasterMessagesProto.IndPair pair : partitionData.getIndSnapshotList()) {
+                    IndPairRef ref = new IndPairRef(
+                            pair.getSourceFileId(), pair.getSourceColumnId(),
+                            pair.getTargetFileId(), pair.getTargetColumnId());
+                    pairMissingTotals.merge(ref, (long) pair.getNumber(), Long::sum);
+                }
+            }
+
+            System.out.println("[master] ==== current INDs (combined across " + latestByPartition.size()
+                    + " partition(s)) ===="
+                    + (catalog.isEmpty() ? "  [no catalog registered — showing raw ids]" : ""));
+
+            boolean foundInd = false;
+            for (Map.Entry<IndPairRef, Long> entry : pairMissingTotals.entrySet()) {
+                if (entry.getValue() == 0) {
+                    IndPairRef ref = entry.getKey();
+                    System.out.println("[master] IND candidate: "
+                            + catalog.label(ref.srcFile(), ref.srcCol())
+                            + " subseteq " + catalog.label(ref.tgtFile(), ref.tgtCol()));
+                    foundInd = true;
+                }
+            }
+
+            if (!foundInd) {
+                System.out.println("[master] no current INDs");
             }
         }
     }
