@@ -3,8 +3,6 @@ package com.linkmonitor.kafka.consumer.handler;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
-import com.linkmonitor.kafka.consumer.util.AttributeIdUtils;
-
 /**
  * Binary key encoding for UCC/IND state in RocksDB.
  *
@@ -95,13 +93,11 @@ public final class UccStateKeys {
     }
 
     public static byte[] encodeInt(int value) {
-
         return ByteBuffer.allocate(4).putInt(value).array();
     }
 
     /** Packs (fileId, colId) into a single long for use as a primitive-friendly map key. */
     public static long packId(int fileId, int colId) {
-
-        return AttributeIdUtils.pack(fileId, colId);
+        return ((long) fileId << 32) | (colId & 0xFFFFFFFFL);
     }
 }
