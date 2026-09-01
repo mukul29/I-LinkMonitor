@@ -1,16 +1,10 @@
 package com.linkmonitor.kafka.consumer.handler;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto;
-import com.linkmonitor.kafka.consumer.handler.FrequencyProcessor;
-import com.linkmonitor.kafka.consumer.handler.UccHandler;
-import com.linkmonitor.kafka.consumer.handler.IndHandler;
-import com.linkmonitor.kafka.consumer.handler.CompositeTopicHandler;
-import com.linkmonitor.kafka.consumer.handler.UccStateKeys;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.junit.Test;
-import org.rocksdb.RocksDBException;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,8 +27,8 @@ public class FrequencyProcessorIntegrationTest {
             Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
-            com.linkmonitor.kafka.consumer.AttributeRegistry registry = com.linkmonitor.kafka.consumer.AttributeRegistry.fromCatalog(com.linkmonitor.kafka.consumer.MasterCatalogProto.CatalogSnapshot.getDefaultInstance());
-            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new com.linkmonitor.kafka.consumer.handler.IndHandler(registry));
+            TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
+            CompositeTopicHandler composite = new CompositeTopicHandler(handlers);
 
             // 0 -> 1
             LinkEventProto.InvertedIndexDelta msg1 = LinkEventProto.InvertedIndexDelta.newBuilder()
@@ -115,8 +109,8 @@ public class FrequencyProcessorIntegrationTest {
             Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
-            com.linkmonitor.kafka.consumer.AttributeRegistry registry = com.linkmonitor.kafka.consumer.AttributeRegistry.fromCatalog(com.linkmonitor.kafka.consumer.MasterCatalogProto.CatalogSnapshot.getDefaultInstance());
-            CompositeTopicHandler composite = new CompositeTopicHandler(new UccHandler(), new com.linkmonitor.kafka.consumer.handler.IndHandler(registry));
+            TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
+            CompositeTopicHandler composite = new CompositeTopicHandler(handlers);
 
             LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
                     .setValue("x")

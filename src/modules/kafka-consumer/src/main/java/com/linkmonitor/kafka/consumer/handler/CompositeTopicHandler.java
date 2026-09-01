@@ -5,18 +5,17 @@ import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
+import java.util.Arrays;
+
 /**
  * Parses InvertedIndexDelta once and forwards the typed record to multiple handlers.
  */
 public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
 
-    private final TopicHandler<InvertedIndexDelta> first;
-    private final TopicHandler<InvertedIndexDelta> second;
+    private final TopicHandler<InvertedIndexDelta>[] handlers;
 
-    public CompositeTopicHandler(TopicHandler<InvertedIndexDelta> first,
-                                 TopicHandler<InvertedIndexDelta> second) {
-        this.first = first;
-        this.second = second;
+    public CompositeTopicHandler(TopicHandler<InvertedIndexDelta>[] handlers) {
+        this.handlers = handlers;
     }
 
     @Override
@@ -33,9 +32,8 @@ public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
             throw new RuntimeException("Failed to update shared frequency", e);
         }
 
-        // Forward the same typed record to both handlers. Handlers are in the same package
+        // Forward the same typed record to all handlers. Handlers are in the same package
         // so protected handle() can be invoked directly. They will consume transitions from ctx.
-        first.handle(record, ctx);
-        second.handle(record, ctx);
+        Arrays.stream(this.handlers).forEach(handler -> handler.handle(record, ctx));
     }
 }

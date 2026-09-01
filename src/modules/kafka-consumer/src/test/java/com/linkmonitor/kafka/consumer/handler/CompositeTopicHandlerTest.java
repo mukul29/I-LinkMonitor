@@ -49,7 +49,7 @@ public class CompositeTopicHandlerTest {
             }
         };
 
-        CompositeTopicHandler composite = new CompositeTopicHandler(uccStub, indStub);
+        CompositeTopicHandler composite = new CompositeTopicHandler(new TopicHandler[] {uccStub, indStub});
 
         // Create a minimal WriteContext backed by a temp StateStore so FrequencyProcessor can run.
         java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("state-test-");

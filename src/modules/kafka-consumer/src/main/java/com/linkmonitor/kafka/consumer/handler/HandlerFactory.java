@@ -5,7 +5,9 @@ import java.util.Map;
 public final class HandlerFactory {
 
     private static final Map<String, TopicHandler<?>> HANDLERS = Map.of(
-            "debezium.ucc_ind", new CompositeTopicHandler(new UccHandler(), new IndHandler()),
+            "debezium.ucc_ind", new CompositeTopicHandler(
+                new TopicHandler[]{new UccHandler(), new IndHandler()}
+            ),
             "debezium.fds", new FdsHandler()
     );
 
