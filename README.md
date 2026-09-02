@@ -38,16 +38,17 @@ docker compose up -d
 
 # 2. Master Node (gRPC server aggregating partition summaries)
 cd ../kafka-master
-docker compose up -d
-docker logs -f link-monitor-master    # optional: watch logs
+mvn clean install
+mvn exec:java -Dexec.mainClass=com.linkmonitor.master.MasterNode
 
 # 3. Consumer (joins group link-monitor-group, persists state to a Docker volume)
 cd ../kafka-consumer
-docker compose up
+docker compose build && docker compose up
 docker logs -f link-monitor-consumer    # use -d above; if you want to watch
 
 # 4. Producer — place CSVs under ./data (or pass -DdataDir=<path>)
 cd ../kafka-producer
+mvn clean install
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
 ```
 
@@ -59,8 +60,8 @@ To swap in a new dataset (or replay the algorithm from offset zero), wipe the co
 
 ```bash
 # Stop and remove containers
-cd src/modules/kafka-master
-docker compose down
+cd ../kafka-master
+# No container to stop (runs via Maven)
 
 cd ../kafka-consumer
 docker compose down -v
@@ -70,9 +71,9 @@ docker exec kafka /opt/kafka/bin/kafka-topics.sh \
     --bootstrap-server localhost:9092 \
     --delete --topic debezium.ucc_ind
 
-# Restart master node and consumer
+# Restart consumer (master node is started separately via Maven)
 cd ../kafka-master
-docker compose up -d
+mvn exec:java -Dexec.mainClass=com.linkmonitor.master.MasterNode &
 
 cd ../kafka-consumer
 docker compose up -d
