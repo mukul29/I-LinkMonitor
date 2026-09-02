@@ -82,5 +82,4 @@ docker compose up -d
 cd ../kafka-producer
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
 ```
-
 Resetting the Kafka consumer-group offset is **not** required: deleting and recreating the topic invalidates the group's stored offset, and `auto.offset.reset=earliest` makes the consumer read from offset 0 of the fresh topic.

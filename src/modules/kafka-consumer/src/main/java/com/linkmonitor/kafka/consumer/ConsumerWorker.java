@@ -1,8 +1,10 @@
 package com.linkmonitor.kafka.consumer;
 
-import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
-import com.linkmonitor.kafka.consumer.handler.TopicHandler;
-import com.linkmonitor.kafka.consumer.handler.UccIndHandler;
+import com.linkmonitor.kafka.consumer.handler.common.HandlerFactory;
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
+import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -44,6 +46,7 @@ public final class ConsumerWorker implements Runnable {
 
     private final Map<TopicPartition, StateStore> stores = new HashMap<>();
     private final Map<TopicPartition, Map<Long, Integer>> violationsMaps = new HashMap<>();
+    private final Map<TopicPartition, Map<PairRef, Integer>> pairMissingMaps = new HashMap<>();
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
 
@@ -69,6 +72,8 @@ public final class ConsumerWorker implements Runnable {
         String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "host.docker.internal");
         int masterPort = Integer.parseInt(System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051"));
         this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
+
+        // initialize pairMissing map container per-partition
     }
 
     /** Wake the consumer out of poll. Safe to call from any thread. */
@@ -90,7 +95,9 @@ public final class ConsumerWorker implements Runnable {
                         try {
                             StateStore store = new StateStore(path);
                             stores.put(tp, store);
-                            violationsMaps.put(tp, UccIndHandler.loadViolations(store));
+                            violationsMaps.put(tp, UccHandler.loadViolations(store));
+                            // load pairMissing local contribution
+                            pairMissingMaps.put(tp, IndHandler.loadPairMissing(store));
                             readCaches.put(tp, new ReadCache(READ_CACHE_MAX_ENTRIES));
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
@@ -107,6 +114,7 @@ public final class ConsumerWorker implements Runnable {
                     for (TopicPartition tp : partitions) {
                         StateStore store = stores.remove(tp);
                         violationsMaps.remove(tp);
+                        pairMissingMaps.remove(tp);
                         readCaches.remove(tp);
                         if (store != null) {
                             store.close();
@@ -136,7 +144,7 @@ public final class ConsumerWorker implements Runnable {
                         continue;
                     }
 
-                    try (WriteContext ctx = new WriteContext(store, readCaches.get(tp), violationsMaps.get(tp))) {
+                    try (WriteContext ctx = new WriteContext(store, readCaches.get(tp), violationsMaps.get(tp), pairMissingMaps.get(tp))) {
                         for (ConsumerRecord<String, byte[]> record : partRecords) {
                             TopicHandler<?> handler = HandlerFactory.getHandler(record.topic());
                             if (handler != null) {
@@ -165,8 +173,8 @@ public final class ConsumerWorker implements Runnable {
                         StateStore store = stores.get(tp);
                         if (store != null) {
                             try {
-                                UccIndHandler.logUccCandidates(tp, store);
-                                var summary = UccIndHandler.buildPartitionSummary(tp, violationsMaps.get(tp));
+                                UccHandler.logUccCandidates(tp, store);
+                                var summary = UccHandler.buildPartitionSummary(tp, violationsMaps.get(tp), pairMissingMaps.get(tp));
                                 summaryClient.report(summary);
                             } catch (RocksDBException e) {
                                 System.err.printf("[worker-%d] Failed to read UCC state for %s: %s%n",

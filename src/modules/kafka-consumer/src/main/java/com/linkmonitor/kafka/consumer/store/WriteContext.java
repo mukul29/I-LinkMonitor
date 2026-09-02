@@ -4,7 +4,12 @@ import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.function.BiConsumer;
 import java.util.Map;
+
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 
 /**
  * Accumulates RocksDB mutations for one poll iteration.
@@ -23,13 +28,23 @@ public final class WriteContext implements AutoCloseable {
     private final WriteBatch batch;
     private final ReadCache readCache;
     private final Map<Long, Integer> violations;
+    private final Map<PairRef, Integer> pairMissing;
     private long offset = StateStore.NO_OFFSET;
 
-    public WriteContext(StateStore store, ReadCache readCache, Map<Long, Integer> violations) {
+    // Transient frequency transitions recorded during processing of a single poll batch.
+    // Keyed by the COUNT key bytes wrapped in a ByteBuffer for efficient lookup.
+    private final Map<ByteBuffer, FrequencyTransition> transitions = new HashMap<>();
+
+    public WriteContext(
+            StateStore store,
+            ReadCache readCache,
+            Map<Long, Integer> violations,
+            Map<PairRef, Integer> pairMissing) {
         this.store = store;
         this.batch = new WriteBatch();
         this.readCache = readCache;
         this.violations = violations;
+        this.pairMissing = pairMissing;
     }
 
     /** Read a key from the durable store, falling back to RocksDB on cache miss. */
@@ -39,6 +54,30 @@ public final class WriteContext implements AutoCloseable {
         byte[] value = store.get(key);
         readCache.put(key, value == null ? ReadCache.MISSING : value);
         return value;
+    }
+
+    /** Scans a key range via the backing StateStore. */
+    public void scan(
+            byte[] fromKey,
+            byte[] toKeyExclusive,
+            BiConsumer<byte[], byte[]> visitor)
+            throws RocksDBException {
+        store.scan(fromKey, toKeyExclusive, visitor);
+    }
+
+    /** In-memory view of the partition's IND pairMissing counters. */
+    public Map<PairRef, Integer> pairMissing() {
+        return pairMissing;
+    }
+
+    /** Record a frequency transition for a COUNT key (old->ne). */
+    public void recordTransition(byte[] key, int oldCount, int ne) {
+        transitions.put(ByteBuffer.wrap(key), new FrequencyTransition(oldCount, ne));
+    }
+
+    /** Get the recorded frequency transition for a COUNT key, or null if none. */
+    public FrequencyTransition getTransition(byte[] key) {
+        return transitions.get(ByteBuffer.wrap(key));
     }
 
     /** Stage a write into the batch and keep the read cache coherent. */
@@ -69,6 +108,12 @@ public final class WriteContext implements AutoCloseable {
         }
         store.write(batch);
         batch.clear();
+    }
+
+    /** Delete a key from the batch and mark cache as missing. */
+    public void delete(byte[] key) throws RocksDBException {
+        batch.delete(key);
+        readCache.put(key, ReadCache.MISSING);
     }
 
     @Override
