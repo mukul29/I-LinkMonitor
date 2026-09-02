@@ -1,8 +1,7 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.common;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
-import com.linkmonitor.kafka.consumer.handler.UccStateKeys;
 import org.rocksdb.RocksDBException;
 
 /**

@@ -1,4 +1,4 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.common;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
@@ -32,8 +32,8 @@ public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
             throw new RuntimeException("Failed to update shared frequency", e);
         }
 
-        // Forward the same typed record to all handlers. Handlers are in the same package
-        // so protected handle() can be invoked directly. They will consume transitions from ctx.
+        // Forward the same typed record to all handlers. Handlers can be invoked via
+        // TopicHandler's protected handle method since CompositeTopicHandler is in common package.
         Arrays.stream(this.handlers).forEach(handler -> handler.handle(record, ctx));
     }
 }

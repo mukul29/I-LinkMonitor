@@ -1,5 +1,6 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.fds;
 
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
@@ -16,7 +17,7 @@ public class FdsHandler extends TopicHandler<byte[]> {
     }
 
     @Override
-    protected void handle(ConsumerRecord<String, byte[]> record, WriteContext ctx) {
+    public void handle(ConsumerRecord<String, byte[]> record, WriteContext ctx) {
         int len = record.value() == null ? 0 : record.value().length;
         System.out.printf(
                 "[FDS] [%s p=%d off=%d] key=%s payload=%d bytes%n",

@@ -1,4 +1,8 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.common;
+
+import com.linkmonitor.kafka.consumer.handler.fds.FdsHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
+import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 
 import java.util.Map;
 

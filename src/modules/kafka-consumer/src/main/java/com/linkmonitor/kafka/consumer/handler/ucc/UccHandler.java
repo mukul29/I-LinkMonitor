@@ -1,4 +1,4 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.ucc;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
@@ -6,11 +6,12 @@ import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitio
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.IndPair;
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
+import com.linkmonitor.kafka.consumer.handler.common.UccStateKeys;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
-import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
-import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
-import java.util.Objects;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public class UccHandler extends TopicHandler<InvertedIndexDelta> {
 
@@ -124,7 +126,7 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
     }
 
     @Override
-    protected void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
+    public void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
         InvertedIndexDelta msg = record.value();
         int fileId = msg.getFileId();
         String value = msg.getValue();

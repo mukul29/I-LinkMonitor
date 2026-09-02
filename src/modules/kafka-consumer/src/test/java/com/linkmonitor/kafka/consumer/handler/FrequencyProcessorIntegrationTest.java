@@ -1,6 +1,10 @@
 package com.linkmonitor.kafka.consumer.handler;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto;
+import com.linkmonitor.kafka.consumer.handler.common.*;
+import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -24,7 +28,7 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
+            Map<PairRef, Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
@@ -106,7 +110,7 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new HashMap<>();
+            Map<PairRef, Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};

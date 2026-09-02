@@ -1,7 +1,9 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.ind;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
+import com.linkmonitor.kafka.consumer.handler.common.UccStateKeys;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -19,7 +21,8 @@ import java.util.Set;
  *
  * The "known attributes" universe for a partition is {@code ctx.violations().keySet()} —
  * every (fileId,columnId) this partition has ever touched, already populated by
- * {@link UccHandler} — instead of a registry fetched from the master. {@link CompositeTopicHandler}
+ * {@link com.linkmonitor.kafka.consumer.handler.ucc.UccHandler} — instead of a registry fetched from the master.
+ * {@link com.linkmonitor.kafka.consumer.handler.common.CompositeTopicHandler}
  * always runs UccHandler before IndHandler for the same message, so by the time this handler
  * processes any column of a message, that column's attribute is already in the known set.
  *
@@ -38,7 +41,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
     }
 
     @Override
-    protected void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
+    public void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
         InvertedIndexDelta msg = record.value();
         int fileId = msg.getFileId();
         String value = msg.getValue();

@@ -9,7 +9,7 @@ import java.util.HashMap;
 import java.util.function.BiConsumer;
 import java.util.Map;
 
-import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 
 /**
  * Accumulates RocksDB mutations for one poll iteration.
