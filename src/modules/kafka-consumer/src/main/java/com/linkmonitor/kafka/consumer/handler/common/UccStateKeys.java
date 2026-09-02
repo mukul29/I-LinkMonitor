@@ -1,4 +1,4 @@
-package com.linkmonitor.kafka.consumer.handler;
+package com.linkmonitor.kafka.consumer.handler.common;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;

@@ -1,10 +1,10 @@
 package com.linkmonitor.kafka.consumer;
 
-import com.linkmonitor.kafka.consumer.handler.HandlerFactory;
-import com.linkmonitor.kafka.consumer.handler.TopicHandler;
-import com.linkmonitor.kafka.consumer.handler.UccHandler;
-import com.linkmonitor.kafka.consumer.handler.IndHandler;
-import com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.handler.common.HandlerFactory;
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
+import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;

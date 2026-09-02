@@ -1,6 +1,8 @@
 package com.linkmonitor.kafka.consumer.handler;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto;
+import com.linkmonitor.kafka.consumer.handler.common.*;
+import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.Test;
 
@@ -56,7 +58,7 @@ public class CompositeTopicHandlerTest {
         com.linkmonitor.kafka.consumer.store.StateStore store = new com.linkmonitor.kafka.consumer.store.StateStore(tmp.toAbsolutePath().toString());
         com.linkmonitor.kafka.consumer.store.ReadCache cache = new com.linkmonitor.kafka.consumer.store.ReadCache(1000);
         java.util.Map<Long, Integer> violations = new java.util.HashMap<>();
-        java.util.Map<com.linkmonitor.kafka.consumer.handler.IndHandler.PairRef, Integer> pairMissing = new java.util.HashMap<>();
+        java.util.Map<PairRef, Integer> pairMissing = new java.util.HashMap<>();
         try (com.linkmonitor.kafka.consumer.store.WriteContext ctx = new com.linkmonitor.kafka.consumer.store.WriteContext(store, cache, violations, pairMissing)) {
             ConsumerRecord<String, byte[]> rawRecord = new ConsumerRecord<>("debezium.ucc_ind", 0, 5L, "v1", raw);
 
