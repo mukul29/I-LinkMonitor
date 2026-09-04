@@ -1,10 +1,9 @@
 package com.linkmonitor.kafka.consumer;
 
 import com.linkmonitor.kafka.consumer.handler.common.HandlerFactory;
+import com.linkmonitor.kafka.consumer.handler.common.PartitionStateLoader;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
-import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
-import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
-import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.store.PairRef;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -95,9 +94,9 @@ public final class ConsumerWorker implements Runnable {
                         try {
                             StateStore store = new StateStore(path);
                             stores.put(tp, store);
-                            violationsMaps.put(tp, UccHandler.loadViolations(store));
+                            violationsMaps.put(tp, PartitionStateLoader.loadViolations(store));
                             // load pairMissing local contribution
-                            pairMissingMaps.put(tp, IndHandler.loadPairMissing(store));
+                            pairMissingMaps.put(tp, PartitionStateLoader.loadPairMissing(store));
                             readCaches.put(tp, new ReadCache(READ_CACHE_MAX_ENTRIES));
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
@@ -173,8 +172,8 @@ public final class ConsumerWorker implements Runnable {
                         StateStore store = stores.get(tp);
                         if (store != null) {
                             try {
-                                UccHandler.logUccCandidates(tp, store);
-                                var summary = UccHandler.buildPartitionSummary(tp, violationsMaps.get(tp), pairMissingMaps.get(tp));
+                                PartitionStateLoader.logUccCandidates(tp, store);
+                                var summary = PartitionStateLoader.buildPartitionSummary(tp, violationsMaps.get(tp), pairMissingMaps.get(tp));
                                 summaryClient.report(summary);
                             } catch (RocksDBException e) {
                                 System.err.printf("[worker-%d] Failed to read UCC state for %s: %s%n",

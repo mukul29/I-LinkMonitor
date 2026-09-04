@@ -6,20 +6,20 @@ import org.rocksdb.WriteBatch;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.Map;
-
-import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
 
 /**
  * Accumulates RocksDB mutations for one poll iteration.
  * Call flush() once per batch to atomically persist state + offset,
  * then Kafka offset commit can follow safely.
  *
- * Two memory caches sit on top of the durable store, both owned by the Consumer
- * and shared across batches:
+ * Memory caches sitting on top of the durable store:
  *  - a bounded {@link ReadCache} of recent RocksDB reads
  *  - a per-partition violations map of v: counters
+ *  - a per-partition set of known attribute IDs (packed fileId+colId)
  * Handlers must mutate via {@link #put} so the read cache stays coherent with staged writes.
  */
 public final class WriteContext implements AutoCloseable {
@@ -29,6 +29,7 @@ public final class WriteContext implements AutoCloseable {
     private final ReadCache readCache;
     private final Map<Long, Integer> violations;
     private final Map<PairRef, Integer> pairMissing;
+    private final Set<Long> knownAttributes;
     private long offset = StateStore.NO_OFFSET;
 
     // Transient frequency transitions recorded during processing of a single poll batch.
@@ -45,6 +46,20 @@ public final class WriteContext implements AutoCloseable {
         this.readCache = readCache;
         this.violations = violations;
         this.pairMissing = pairMissing;
+        this.knownAttributes = new HashSet<>();
+        if (violations != null) {
+            this.knownAttributes.addAll(violations.keySet());
+        }
+    }
+
+    /** Register an attribute (fileId, colId) as known in this partition. */
+    public void registerAttribute(long packedId) {
+        knownAttributes.add(packedId);
+    }
+
+    /** Set of known packed (fileId, colId) attribute IDs seen by this partition. */
+    public Set<Long> knownAttributes() {
+        return knownAttributes;
     }
 
     /** Read a key from the durable store, falling back to RocksDB on cache miss. */
