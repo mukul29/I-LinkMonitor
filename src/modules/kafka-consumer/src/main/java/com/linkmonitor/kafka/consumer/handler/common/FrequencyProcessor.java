@@ -7,7 +7,7 @@ import org.rocksdb.RocksDBException;
 /**
  * Performs authoritative frequency updates for (file,column,value) keys exactly once per message.
  * Writes updated counts into the WriteContext batch and records transitions into the context
- * so UccHandler can compute violation deltas without re-updating counts.
+ * so downstream handlers can compute violation/missing deltas without re-updating counts.
  */
 public final class FrequencyProcessor {
 
@@ -20,6 +20,9 @@ public final class FrequencyProcessor {
         for (java.util.Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
             int columnId = entry.getKey();
             int delta = entry.getValue();
+
+            // Register column attribute as known attribute in partition context
+            ctx.registerAttribute(UccStateKeys.packId(fileId, columnId));
 
             byte[] countKey = UccStateKeys.countKey(fileId, columnId, value);
 

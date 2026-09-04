@@ -3,7 +3,7 @@ package com.linkmonitor.kafka.consumer.handler;
 import com.linkmonitor.kafka.consumer.LinkEventProto;
 import com.linkmonitor.kafka.consumer.handler.common.*;
 import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
-import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.store.PairRef;
 import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
@@ -26,7 +26,7 @@ public class IndHandlerTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long,Integer> violations = new HashMap<>();
-            Map<IndHandler.PairRef,Integer> pairMissing = new HashMap<>();
+            Map<PairRef,Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
 
@@ -89,7 +89,7 @@ public class IndHandlerTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long,Integer> violations = new HashMap<>();
-            Map<IndHandler.PairRef,Integer> pairMissing = new HashMap<>();
+            Map<PairRef,Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
             IndHandler ind = new IndHandler();
@@ -129,7 +129,7 @@ public class IndHandlerTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long,Integer> violations = new HashMap<>();
-            Map<IndHandler.PairRef,Integer> pairMissing = new HashMap<>();
+            Map<PairRef,Integer> pairMissing = new HashMap<>();
             WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
 
             // registry: A=(1,1), B=(1,2), C=(1,3) where C remains empty
@@ -175,12 +175,12 @@ public class IndHandlerTest {
         try {
             ReadCache cache1 = new ReadCache(1000);
             Map<Long,Integer> violations1 = new HashMap<>();
-            Map<IndHandler.PairRef,Integer> pairMissing1 = new HashMap<>();
+            Map<PairRef,Integer> pairMissing1 = new HashMap<>();
             WriteContext ctx1 = new WriteContext(s1, cache1, violations1, pairMissing1);
 
             ReadCache cache2 = new ReadCache(1000);
             Map<Long,Integer> violations2 = new HashMap<>();
-            Map<IndHandler.PairRef,Integer> pairMissing2 = new HashMap<>();
+            Map<PairRef,Integer> pairMissing2 = new HashMap<>();
             WriteContext ctx2 = new WriteContext(s2, cache2, violations2, pairMissing2);
 
             IndHandler ind1 = new IndHandler();
@@ -190,12 +190,10 @@ public class IndHandlerTest {
             CompositeTopicHandler c2 = new CompositeTopicHandler(
                 new TopicHandler[]{new UccHandler(), ind2});
 
-            // P1: process 101: A,C (two separate records)
-            LinkEventProto.InvertedIndexDelta r101a = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("101").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(3,1).build();
-            c1.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"101", r101a.toByteArray()), ctx1);
-            ctx1.flush();
-            // process 102: A,B,C
+            // P1: process 101: A,B,C; 102: A,B,C
+            LinkEventProto.InvertedIndexDelta r101 = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("101").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).putColumnDeltas(3,1).build();
             LinkEventProto.InvertedIndexDelta r102 = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("102").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).putColumnDeltas(3,1).build();
+            c1.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"101", r101.toByteArray()), ctx1);
             c1.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,1L,"102", r102.toByteArray()), ctx1);
             ctx1.flush();
 
@@ -205,11 +203,11 @@ public class IndHandlerTest {
             ctx2.flush();
 
             // Load pairMissing maps from both partitions
-            Map<IndHandler.PairRef,Integer> p1 = IndHandler.loadPairMissing(s1);
-            Map<IndHandler.PairRef,Integer> p2 = IndHandler.loadPairMissing(s2);
+            Map<PairRef,Integer> p1 = PartitionStateLoader.loadPairMissing(s1);
+            Map<PairRef,Integer> p2 = PartitionStateLoader.loadPairMissing(s2);
 
             // In P1 local pairMissing(A,C)=0 (since all A's in P1 also in C there), in P2 local pairMissing(A,C)=1 (value 103 in A but not in C)
-            IndHandler.PairRef aC = new IndHandler.PairRef(1,1,1,3);
+            PairRef aC = new PairRef(1,1,1,3);
             int p1val = p1.getOrDefault(aC, 0);
             int p2val = p2.getOrDefault(aC, 0);
             assertEquals(0, p1val);

@@ -2,7 +2,7 @@ package com.linkmonitor.kafka.consumer.handler;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto;
 import com.linkmonitor.kafka.consumer.handler.common.*;
-import com.linkmonitor.kafka.consumer.handler.ind.IndHandler.PairRef;
+import com.linkmonitor.kafka.consumer.store.PairRef;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.Test;
 
