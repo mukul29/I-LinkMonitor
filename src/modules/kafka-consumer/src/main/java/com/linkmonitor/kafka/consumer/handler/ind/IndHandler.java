@@ -5,13 +5,11 @@ import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.handler.common.UccStateKeys;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
-import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.PairRef;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.rocksdb.RocksDBException;
 
-import java.nio.ByteBuffer;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -19,21 +17,11 @@ import java.util.Set;
 /**
  * IND handler implementing unary inclusion dependency bookkeeping per partition.
  *
- * The "known attributes" universe for a partition is {@code ctx.violations().keySet()} —
- * every (fileId,columnId) this partition has ever touched, already populated by
- * {@link com.linkmonitor.kafka.consumer.handler.ucc.UccHandler} — instead of a registry fetched from the master.
- * {@link com.linkmonitor.kafka.consumer.handler.common.CompositeTopicHandler}
- * always runs UccHandler before IndHandler for the same message, so by the time this handler
- * processes any column of a message, that column's attribute is already in the known set.
- *
  * Membership presence is checked via {@link WriteContext#get}, not a raw RocksDB scan: a scan
  * only sees durably-committed state, so it would miss membership writes staged earlier in the
  * same poll batch. Point lookups go through the read cache and stay coherent with staged writes.
  */
 public class IndHandler extends TopicHandler<InvertedIndexDelta> {
-
-    /** Directed pairMissing(src -> tgt) reference; source/target are (fileId, columnId) attributes. */
-    public record PairRef(int srcFile, int srcCol, int tgtFile, int tgtCol) {}
 
     @Override
     protected InvertedIndexDelta parse(byte[] bytes) throws InvalidProtocolBufferException {
@@ -48,6 +36,9 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
         for (Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
             int columnId = entry.getKey();
+            // Ensure this column is registered as a known attribute in WriteContext
+            ctx.registerAttribute(UccStateKeys.packId(fileId, columnId));
+
             // FrequencyProcessor already recorded the transition into ctx.
             byte[] countKey = UccStateKeys.countKey(fileId, columnId, value);
             FrequencyTransition t = ctx.getTransition(countKey);
@@ -75,7 +66,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         // present = attributes other than X=(fileId,columnId) that already contain value,
         // BEFORE X gains it (X's own membership key hasn't been written yet at this point).
         Set<Long> present = loadMembershipPacked(value, fileId, columnId, ctx);
-        Set<Long> known = ctx.violations().keySet();
+        Set<Long> known = ctx.knownAttributes();
 
         // For every Y in present: decrement pairMissing(Y,X) -- Y already had V, X now does too,
         // so V no longer contributes to "in Y, not in X".
@@ -104,7 +95,7 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         // membership at this point in the LEAVE flow, but every loop below explicitly skips self,
         // so whether X is technically "present" never affects the result.
         Set<Long> present = loadMembershipPacked(value, fileId, columnId, ctx);
-        Set<Long> known = ctx.violations().keySet();
+        Set<Long> known = ctx.knownAttributes();
 
         // For every Y in present: increment pairMissing(Y,X) -- Y still has V, X no longer does,
         // so V becomes a new "in Y, not in X" contribution.
@@ -130,12 +121,12 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
     /**
      * Attributes other than (fileId,columnId) itself that currently contain value, scoped to
-     * this partition's known-attributes set (ctx.violations().keySet()).
+     * this partition's known-attributes set (ctx.knownAttributes()).
      */
     private Set<Long> loadMembershipPacked(String value, int fileId, int columnId, WriteContext ctx)
             throws RocksDBException {
         Set<Long> result = new HashSet<>();
-        for (long packed : ctx.violations().keySet()) {
+        for (long packed : ctx.knownAttributes()) {
             int yf = UccStateKeys.unpackFileId(packed);
             int yc = UccStateKeys.unpackColumnId(packed);
             if (yf == fileId && yc == columnId) continue;
@@ -158,23 +149,5 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
         if (pm != null) {
             pm.put(new PairRef(srcFile, srcCol, tgtFile, tgtCol), updated);
         }
-    }
-
-    /** Loads the partition-local pairMissing map from RocksDB into an in-memory map. */
-    public static Map<PairRef, Integer> loadPairMissing(StateStore store)
-            throws RocksDBException {
-        Map<PairRef, Integer> result = new HashMap<>();
-        byte[] from = { UccStateKeys.PAIRMISSING_PREFIX };
-        byte[] to   = { (byte) (UccStateKeys.PAIRMISSING_PREFIX + 1) };
-        store.scan(from, to, (key, value) -> {
-            ByteBuffer buf = ByteBuffer.wrap(key, 1, 16);
-            int sFile = buf.getInt();
-            int sCol  = buf.getInt();
-            int tFile = buf.getInt();
-            int tCol  = buf.getInt();
-            int num = UccStateKeys.decodeInt(value);
-            result.put(new PairRef(sFile, sCol, tFile, tCol), num);
-        });
-        return result;
     }
 }
