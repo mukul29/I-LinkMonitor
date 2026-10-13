@@ -6,6 +6,7 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 
 import java.io.IOException;
@@ -27,7 +28,7 @@ public class Producer {
     private static final String TOPIC_UCC_IND = "debezium.ucc_ind";
     // TODO: FD publishing has a different message shape; skipped for now.
     private static final String TOPIC_FD = "debezium.fds";
-    private static final String[] TOPICS = {TOPIC_UCC_IND};
+    private static final String[] TOPICS = {TOPIC_UCC_IND, TOPIC_FD}; //2 topics now
     private static final int NUM_PARTITIONS = 6;
 
     // Override via -DdataDir=<path> when invoking mvn exec:java
@@ -112,7 +113,7 @@ public class Producer {
     // emit one InvertedIndexDelta per distinct value to TOPIC_UCC_IND.
     // ---------------------------------------------------------------------------
     private static void flushBatch(
-            KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer,
+            KafkaProducer<String, byte[]> producer,
             TableStream s,
             List<CsvRow> batch) throws Exception {
 
@@ -150,16 +151,59 @@ public class Producer {
                     .setFileId(s.fileId)
                     .putAllColumnDeltas(nonZero)
                     .build();
-            producer.send(new ProducerRecord<>(TOPIC_UCC_IND, e.getKey(), msg));
+            producer.send(new ProducerRecord<>(TOPIC_UCC_IND, e.getKey(), msg.toByteArray()));
             sent++;
         }
 
-        // TODO: emit row-oriented events to TOPIC_FD here once the FD payload shape is finalized.
+        // DONE: emit row-oriented events to TOPIC_FD here once the FD payload shape is finalized.
+        for (CsvRow r : batch) emitFdEvents(producer, s, r, false); //inserts
+        for (CsvRow r : laggedDeletes) emitFdEvents(producer, s, r, true); //deletes
+        for (CsvRow r : sameBatchDeletes) emitFdEvents(producer, s, r, true); //deletes
 
         producer.flush();
         System.out.printf("  [%10s] batch %4d: %d inserts | %d lagged | %d same-batch -> %d delta msgs%n",
                 s.tableName, s.batchNum, batch.size(), laggedDeletes.size(), sameBatchDeletes.size(), sent);
     }
+
+    
+    private static void emitFdEvents(
+        KafkaProducer<String, byte[]> producer,
+        TableStream s,
+        CsvRow row,
+        boolean isDelete) {
+
+    // 1. Collect all valid (colId -> value) pairs in this row
+    Map<Integer, String> rowCols = new LinkedHashMap<>();
+    for (Map.Entry<String, String> cell : row.data().entrySet()) {
+        Integer colId = s.columnIds.get(cell.getKey());
+        if (colId != null) {
+            rowCols.put(colId, cell.getValue());
+        }
+    }
+
+    // 2. For each column, treat it as candidate LHS determiner
+    for (Map.Entry<Integer, String> lhs : rowCols.entrySet()) {
+        int lhsColId = lhs.getKey();
+        String lhsVal = lhs.getValue();
+
+        // 3. RHS contains all other columns in the row
+        Map<Integer, String> rhs = new LinkedHashMap<>(rowCols);
+        rhs.remove(lhsColId);
+
+        // 4. Kafka Key: "<fileId>:<lhsColId>:<lhsVal>" guarantees all records
+        // with the same LHS value route to the same partition
+        String kafkaKey = s.fileId + ":" + lhsColId + ":" + lhsVal;
+
+        LinkEventProto.FdRecord msg = LinkEventProto.FdRecord.newBuilder()
+                .setFileId(s.fileId)
+                .setLhsColumnId(lhsColId)
+                .setLhsValue(lhsVal)
+                .putAllRhsColumns(rhs)
+                .setIsDelete(isDelete)
+                .build();
+
+        producer.send(new ProducerRecord<>(TOPIC_FD, kafkaKey, msg.toByteArray()));
+    }}
 
     /** Accumulates `sign` into deltas[value][column_id] for every (col, value) in the row. */
     private static void contribute(
@@ -264,7 +308,7 @@ public class Producer {
         Properties props = new Properties();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP_SERVERS);
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,   StringSerializer.class.getName());
-        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, InvertedIndexDeltaSerializer.class.getName());
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
 
         List<TableStream> streams = new ArrayList<>();
         for (int fileId = 0; fileId < csvFiles.size(); fileId++) {
@@ -282,7 +326,7 @@ public class Producer {
 
         System.out.printf("%nInterleaving %d table(s) -> %s%n%n", streams.size(), TOPIC_UCC_IND);
 
-        try (KafkaProducer<String, LinkEventProto.InvertedIndexDelta> producer = new KafkaProducer<>(props)) {
+        try (KafkaProducer<String, byte[]> producer = new KafkaProducer<>(props)) {
             // Round-robin: pull one batch from each open stream and flush it.
             while (!streams.isEmpty()) {
                 for (Iterator<TableStream> it = streams.iterator(); it.hasNext(); ) {

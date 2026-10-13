@@ -24,3 +24,12 @@ message InvertedIndexDelta {
     int32              file_id        = 2;
     map<int32, int32>  column_deltas  = 3;  // column_id -> signed count
 }
+
+// Kafka key: "<file_id>:<lhs_column_id>:<lhs_value>"
+message FdRecord {
+    int32 file_id = 1;  //file identifier
+    int32 lhs_column_id = 2;  //determiner column identifier
+    string lhs_value = 3;  //determiner value under lhs_column_id
+    map<int32, string> rhs_columns = 4;  //other columns: column_id -> value(e.g., B: "1", C: "x")
+    bool is_delete = 5;  //false = insert, true = delete
+}
