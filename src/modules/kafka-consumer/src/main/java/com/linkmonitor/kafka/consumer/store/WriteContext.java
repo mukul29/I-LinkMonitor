@@ -1,15 +1,16 @@
 package com.linkmonitor.kafka.consumer.store;
 
+import com.linkmonitor.kafka.consumer.handler.ind.IndWriteContext;
+
 import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Accumulates RocksDB mutations for one poll iteration.
@@ -20,7 +21,12 @@ import java.util.Map;
  *  - a bounded {@link ReadCache} of recent RocksDB reads
  *  - a per-partition violations map of v: counters
  *  - a per-partition set of known attribute IDs (packed fileId+colId)
- * Handlers must mutate via {@link #put} so the read cache stays coherent with staged writes.
+ * Handlers must mutate via {@link #put} so the read cache stays coherent with staged writes,
+ * or via {@link #putUncached} for keyspaces they never read back through {@link #get}.
+ *
+ * Domain state that needs a batch lifetime hangs off this object rather than off a handler:
+ * {@link #ind()} is created here and dies at {@link #close()}. Handlers are singletons shared
+ * across every worker thread and partition (see HandlerFactory), so they cannot hold it.
  */
 public final class WriteContext implements AutoCloseable {
 
@@ -28,8 +34,7 @@ public final class WriteContext implements AutoCloseable {
     private final WriteBatch batch;
     private final ReadCache readCache;
     private final Map<Long, Integer> violations;
-    private final Map<PairRef, Integer> pairMissing;
-    private final Set<Long> knownAttributes;
+    private final IndWriteContext ind;
     private long offset = StateStore.NO_OFFSET;
 
     // Transient frequency transitions recorded during processing of a single poll batch.
@@ -40,27 +45,15 @@ public final class WriteContext implements AutoCloseable {
             StateStore store,
             ReadCache readCache,
             Map<Long, Integer> violations,
-            Map<PairRef, Integer> pairMissing) {
+            Map<Long, Integer> distinct,
+            Map<AttrPair, Integer> intersection) {
         this.store = store;
         this.batch = new WriteBatch();
         this.readCache = readCache;
         this.violations = violations;
-        this.pairMissing = pairMissing;
-        this.knownAttributes = new HashSet<>();
-        if (violations != null) {
-            this.knownAttributes.addAll(violations.keySet());
-        }
+        this.ind = new IndWriteContext(this, distinct, intersection);
     }
 
-    /** Register an attribute (fileId, colId) as known in this partition. */
-    public void registerAttribute(long packedId) {
-        knownAttributes.add(packedId);
-    }
-
-    /** Set of known packed (fileId, colId) attribute IDs seen by this partition. */
-    public Set<Long> knownAttributes() {
-        return knownAttributes;
-    }
 
     /** Read a key from the durable store, falling back to RocksDB on cache miss. */
     public byte[] get(byte[] key) throws RocksDBException {
@@ -80,14 +73,19 @@ public final class WriteContext implements AutoCloseable {
         store.scan(fromKey, toKeyExclusive, visitor);
     }
 
-    /** In-memory view of the partition's IND pairMissing counters. */
-    public Map<PairRef, Integer> pairMissing() {
-        return pairMissing;
+    public void scanKeys(byte[] fromKey, byte[] toKeyExclusive, Consumer<byte[]> visitor)
+        throws RocksDBException {
+        store.scanKeys(fromKey, toKeyExclusive, visitor);
+    }
+
+    /** IND-specific state and bookkeeping for this batch. */
+    public IndWriteContext ind() {
+        return ind;
     }
 
     /** Record a frequency transition for a COUNT key (old->ne). */
-    public void recordTransition(byte[] key, int oldCount, int ne) {
-        transitions.put(ByteBuffer.wrap(key), new FrequencyTransition(oldCount, ne));
+    public void recordTransition(byte[] key, int oldCount, int newCount) {
+        transitions.put(ByteBuffer.wrap(key), new FrequencyTransition(oldCount, newCount));
     }
 
     /** Get the recorded frequency transition for a COUNT key, or null if none. */
@@ -102,8 +100,22 @@ public final class WriteContext implements AutoCloseable {
     }
 
     /**
+     * Stage a write without populating the read cache, for keyspaces that are never read back
+     * through {@link #get}. Caching those would only evict the count keys the cache exists to
+     * serve — IND stages every membership, distinct and intersection write this way.
+     */
+    public void putUncached(byte[] key, byte[] value) throws RocksDBException {
+        batch.put(key, value);
+    }
+
+    /** Stage a delete without touching the read cache. See {@link #putUncached}. */
+    public void deleteUncached(byte[] key) throws RocksDBException {
+        batch.delete(key);
+    }
+
+    /**
      * In-memory view of the partition's UCC violation counters.
-     * Key = {@code UccStateKeys.packId(fileId, colId)}. Mutating this map updates the
+     * Key = {@code StateKeys.packId(fileId, colId)}. Mutating this map updates the
      * cache only — the handler is responsible for also calling {@link #put} with the
      * encoded v: key/value so RocksDB sees the change at flush time.
      */

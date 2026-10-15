@@ -1,10 +1,11 @@
 package com.linkmonitor.kafka.consumer.handler.common;
 
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitionData;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrDistinct;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrIntersection;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
-import com.linkmonitor.kafka.consumer.MasterPartitionProto.IndPair;
-import com.linkmonitor.kafka.consumer.store.PairRef;
+import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
@@ -26,45 +27,46 @@ public final class PartitionStateLoader {
     /** Scans the v: keyspace once into an in-memory map for fast per-batch access. */
     public static Map<Long, Integer> loadViolations(StateStore store) throws RocksDBException {
         Map<Long, Integer> result = new HashMap<>();
-        byte[] from = { UccStateKeys.VIOLATION_PREFIX };
-        byte[] to   = { (byte) (UccStateKeys.VIOLATION_PREFIX + 1) };
-        store.scan(from, to, (key, value) -> {
-            ByteBuffer wrapped = ByteBuffer.wrap(key);
-            wrapped.get();  // skip prefix byte
-            int fileId = wrapped.getInt();
-            int colId  = wrapped.getInt();
-            result.put(UccStateKeys.packId(fileId, colId), UccStateKeys.decodeInt(value));
-        });
+        byte[] from = { StateKeys.VIOLATION_PREFIX };
+        byte[] to   = { (byte) (StateKeys.VIOLATION_PREFIX + 1) };
+        store.scan(from, to, (key, value) ->
+                result.put(ByteBuffer.wrap(key, 1, 8).getLong(), StateKeys.decodeInt(value)));
         return result;
     }
 
-    /** Loads the partition-local pairMissing map from RocksDB into an in-memory map. */
-    public static Map<PairRef, Integer> loadPairMissing(StateStore store) throws RocksDBException {
-        Map<PairRef, Integer> result = new HashMap<>();
-        byte[] from = { UccStateKeys.PAIRMISSING_PREFIX };
-        byte[] to   = { (byte) (UccStateKeys.PAIRMISSING_PREFIX + 1) };
+    /** Loads how many distinct values each attribute holds in this partition. */
+    public static Map<Long, Integer> loadDistinct(StateStore store) throws RocksDBException {
+        Map<Long, Integer> result = new HashMap<>();
+        byte[] from = { StateKeys.DISTINCT_PREFIX };
+        byte[] to   = { (byte) (StateKeys.DISTINCT_PREFIX + 1) };
+        store.scan(from, to, (key, value) ->
+                result.put(ByteBuffer.wrap(key, 1, 8).getLong(), StateKeys.decodeInt(value)));
+        return result;
+    }
+
+    /** Loads how many values each attribute pair shares in this partition. */
+    public static Map<AttrPair, Integer> loadIntersections(StateStore store) throws RocksDBException {
+        Map<AttrPair, Integer> result = new HashMap<>();
+        byte[] from = { StateKeys.INTERSECTION_PREFIX };
+        byte[] to   = { (byte) (StateKeys.INTERSECTION_PREFIX + 1) };
         store.scan(from, to, (key, value) -> {
             ByteBuffer buf = ByteBuffer.wrap(key, 1, 16);
-            int sFile = buf.getInt();
-            int sCol  = buf.getInt();
-            int tFile = buf.getInt();
-            int tCol  = buf.getInt();
-            int num = UccStateKeys.decodeInt(value);
-            result.put(new PairRef(sFile, sCol, tFile, tCol), num);
+            // Already canonical on disk, but go through of() so one place defines the ordering.
+            result.put(AttrPair.of(buf.getLong(), buf.getLong()), StateKeys.decodeInt(value));
         });
         return result;
     }
 
     public static void logUccCandidates(TopicPartition tp, StateStore store) throws RocksDBException {
-        byte[] from = { UccStateKeys.VIOLATION_PREFIX };
-        byte[] to   = { (byte) (UccStateKeys.VIOLATION_PREFIX + 1) };
+        byte[] from = { StateKeys.VIOLATION_PREFIX };
+        byte[] to   = { (byte) (StateKeys.VIOLATION_PREFIX + 1) };
 
         List<String> uccs = new ArrayList<>();
         int[] total = {0};
 
         store.scan(from, to, (key, value) -> {
             total[0]++;
-            if (UccStateKeys.decodeInt(value) == 0) {
+            if (StateKeys.decodeInt(value) == 0) {
                 ByteBuffer buf = ByteBuffer.wrap(key, 1, 8);
                 uccs.add("file=" + buf.getInt() + " col=" + buf.getInt());
             }
@@ -83,14 +85,15 @@ public final class PartitionStateLoader {
      */
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
                                                                    Map<Long, Integer> violations,
-                                                                   Map<PairRef, Integer> pairMissing) {
+                                                                   Map<Long, Integer> distinct,
+                                                                   Map<AttrPair, Integer> intersection) {
         Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         if (violations != null) {
             for (Map.Entry<Long, Integer> entry : violations.entrySet()) {
                 long packed = entry.getKey();
-                int fileId = UccStateKeys.unpackFileId(packed);
-                int colId = UccStateKeys.unpackColumnId(packed);
+                int fileId = StateKeys.unpackFileId(packed);
+                int colId = StateKeys.unpackColumnId(packed);
                 int count = entry.getValue();
 
                 byFile.computeIfAbsent(fileId, k -> new HashMap<>())
@@ -117,17 +120,28 @@ public final class PartitionStateLoader {
             builder.addSnapshot(fileBuilder.build());
         }
 
-        // Add IND pairMissing snapshot
-        if (pairMissing != null) {
-            for (Map.Entry<PairRef, Integer> e : pairMissing.entrySet()) {
-                PairRef pr = e.getKey();
-                int num = e.getValue();
-                builder.addIndSnapshot(IndPair.newBuilder()
-                        .setSourceFileId(pr.srcFile())
-                        .setSourceColumnId(pr.srcCol())
-                        .setTargetFileId(pr.tgtFile())
-                        .setTargetColumnId(pr.tgtCol())
-                        .setNumber(num)
+        // IND contribution: this partition's distinct counts and shared-value counts. The
+        // master needs both — a subset holds where distinct(A) equals intersection(A, B).
+        if (distinct != null) {
+            for (Map.Entry<Long, Integer> e : distinct.entrySet()) {
+                long attr = e.getKey();
+                builder.addDistinctSnapshot(AttrDistinct.newBuilder()
+                        .setFileId(StateKeys.unpackFileId(attr))
+                        .setColumnId(StateKeys.unpackColumnId(attr))
+                        .setNumber(e.getValue())
+                        .build());
+            }
+        }
+
+        if (intersection != null) {
+            for (Map.Entry<AttrPair, Integer> e : intersection.entrySet()) {
+                AttrPair pair = e.getKey();
+                builder.addIntersectionSnapshot(AttrIntersection.newBuilder()
+                        .setAFileId(pair.smallerFile())
+                        .setAColumnId(pair.smallerCol())
+                        .setBFileId(pair.largerFile())
+                        .setBColumnId(pair.largerCol())
+                        .setNumber(e.getValue())
                         .build());
             }
         }

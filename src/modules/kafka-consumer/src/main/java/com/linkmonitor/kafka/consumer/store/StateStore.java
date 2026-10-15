@@ -17,6 +17,7 @@ import org.rocksdb.WriteOptions;
 import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Owns one RocksDB instance holding the durable UCC state for a single Kafka partition,
@@ -76,6 +77,22 @@ public final class StateStore implements Closeable {
                     visitor.accept(it.key(), it.value());
                 }
             }
+        }
+    }
+
+    public void scanKeys(byte[] fromKey, byte[] toKeyExclusive, Consumer<byte[]> visitor)
+        throws RocksDBException {
+        try (Slice upperBound = new Slice(toKeyExclusive);
+            ReadOptions opts = new ReadOptions()) {
+                opts.setIterateUpperBound(upperBound);
+                opts.setFillCache(false);
+
+                try (RocksIterator it = db.newIterator(opts)) {
+                    for (it.seek(fromKey); it.isValid(); it.next()) {
+                        visitor.accept(it.key());   // never touches value()
+                    }
+                    it.status();   // throws RocksDBException if the scan ended due to an error
+                }
         }
     }
 

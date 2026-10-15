@@ -4,7 +4,7 @@ import com.linkmonitor.kafka.consumer.LinkEventProto;
 import com.linkmonitor.kafka.consumer.handler.common.*;
 import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
-import com.linkmonitor.kafka.consumer.store.PairRef;
+import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -28,8 +28,9 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            Map<PairRef, Integer> pairMissing = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
+            Map<Long, Integer> distinct = new HashMap<>();
+            Map<AttrPair, Integer> intersection = new HashMap<>();
+            WriteContext ctx = new WriteContext(store, cache, violations, distinct, intersection);
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
             CompositeTopicHandler composite = new CompositeTopicHandler(handlers);
@@ -45,10 +46,10 @@ public class FrequencyProcessorIntegrationTest {
             composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind", 0, 0L, "v", raw1), ctx);
             ctx.flush();
 
-            byte[] countKey = UccStateKeys.countKey(1, 2, "v");
-            assertEquals(1, UccStateKeys.decodeInt(store.get(countKey)));
-            byte[] violKey = UccStateKeys.violationKey(1,2);
-            assertEquals(0, UccStateKeys.decodeInt(store.get(violKey)));
+            byte[] countKey = StateKeys.countKey(1, 2, "v");
+            assertEquals(1, StateKeys.decodeInt(store.get(countKey)));
+            byte[] violKey = StateKeys.violationKey(1,2);
+            assertEquals(0, StateKeys.decodeInt(store.get(violKey)));
 
             // 1 -> 2
             LinkEventProto.InvertedIndexDelta msg2 = LinkEventProto.InvertedIndexDelta.newBuilder()
@@ -60,8 +61,8 @@ public class FrequencyProcessorIntegrationTest {
             composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind", 0, 1L, "v", raw2), ctx);
             ctx.flush();
 
-            assertEquals(2, UccStateKeys.decodeInt(store.get(countKey)));
-            assertEquals(1, UccStateKeys.decodeInt(store.get(violKey)));
+            assertEquals(2, StateKeys.decodeInt(store.get(countKey)));
+            assertEquals(1, StateKeys.decodeInt(store.get(violKey)));
 
             // 2 -> 1
             LinkEventProto.InvertedIndexDelta msg3 = LinkEventProto.InvertedIndexDelta.newBuilder()
@@ -73,8 +74,8 @@ public class FrequencyProcessorIntegrationTest {
             composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind", 0, 2L, "v", raw3), ctx);
             ctx.flush();
 
-            assertEquals(1, UccStateKeys.decodeInt(store.get(countKey)));
-            assertEquals(0, UccStateKeys.decodeInt(store.get(violKey)));
+            assertEquals(1, StateKeys.decodeInt(store.get(countKey)));
+            assertEquals(0, StateKeys.decodeInt(store.get(violKey)));
 
             // 1 -> 0
             LinkEventProto.InvertedIndexDelta msg4 = LinkEventProto.InvertedIndexDelta.newBuilder()
@@ -86,14 +87,14 @@ public class FrequencyProcessorIntegrationTest {
             composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind", 0, 3L, "v", raw4), ctx);
             ctx.flush();
 
-            assertEquals(0, UccStateKeys.decodeInt(store.get(countKey)));
-            assertEquals(0, UccStateKeys.decodeInt(store.get(violKey)));
+            assertEquals(0, StateKeys.decodeInt(store.get(countKey)));
+            assertEquals(0, StateKeys.decodeInt(store.get(violKey)));
 
             store.close();
 
             // reopen and verify persisted
             StateStore reopened = new StateStore(path);
-            assertEquals(0, UccStateKeys.decodeInt(reopened.get(countKey)));
+            assertEquals(0, StateKeys.decodeInt(reopened.get(countKey)));
             reopened.close();
 
         } finally {
@@ -110,8 +111,9 @@ public class FrequencyProcessorIntegrationTest {
         try {
             ReadCache cache = new ReadCache(1000);
             Map<Long, Integer> violations = new HashMap<>();
-            Map<PairRef, Integer> pairMissing = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
+            Map<Long, Integer> distinct = new HashMap<>();
+            Map<AttrPair, Integer> intersection = new HashMap<>();
+            WriteContext ctx = new WriteContext(store, cache, violations, distinct, intersection);
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
             CompositeTopicHandler composite = new CompositeTopicHandler(handlers);
@@ -127,12 +129,12 @@ public class FrequencyProcessorIntegrationTest {
             composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind", 0, 0L, "x", raw), ctx);
             ctx.flush();
 
-            byte[] key5 = UccStateKeys.countKey(3,5,"x");
-            byte[] key6 = UccStateKeys.countKey(3,6,"x");
+            byte[] key5 = StateKeys.countKey(3,5,"x");
+            byte[] key6 = StateKeys.countKey(3,6,"x");
 
-            assertEquals(2, UccStateKeys.decodeInt(store.get(key5)));
+            assertEquals(2, StateKeys.decodeInt(store.get(key5)));
             // negative clamped to 0
-            assertEquals(0, UccStateKeys.decodeInt(store.get(key6)));
+            assertEquals(0, StateKeys.decodeInt(store.get(key6)));
 
         } finally {
             store.close();

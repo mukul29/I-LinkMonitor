@@ -2,22 +2,43 @@
 
 A Kafka-based pipeline for streaming **UCC (Unique Column Combination) discovery** over tabular datasets.
 
-A column is a UCC candidate as long as no value appears in more than one row. The producer turns CSV rows into a stream of inverted-index *deltas* (one signed `+1`/`−1` per occurrence) and publishes them to Kafka; the consumer accumulates those deltas into a per-(file, column) value-frequency table in RocksDB, and continuously reports which columns still qualify as UCC candidates.
+A column is a UCC candidate as long as no value appears in more than one row. A raw dataset is first compiled into a **CDC workload** — the same rows, each tagged as an insert or a delete — and the producer then replays that workload into Kafka as a stream of inverted-index *deltas* (one signed `+1`/`−1` per occurrence); the consumer accumulates those deltas into a per-(file, column) value-frequency table in RocksDB, and continuously reports which columns still qualify as UCC candidates.
 
 ## Architecture
 
 ```
-    CSVs                 Kafka                       Consumer              Master Node
-  ┌───────┐    ┌────────────────────────┐    ┌──────────────────┐    ┌──────────────────┐
-  │ *.csv │──▶ │ debezium.ucc_ind       │──▶ │ RocksDB          │──▶ │ gRPC Service     │
-  └───────┘    │ (InvertedIndexDelta)   │    │ value-frequency  │    │ (Aggregator)     │
-   Producer    └────────────────────────┘    │ + UCC oracle     │    └──────────────────┘
-                                              └──────────────────┘
+   CSVs        Workload CSVs            Kafka                     Consumer            Master Node
+ ┌───────┐      ┌───────────┐   ┌────────────────────┐    ┌──────────────────┐   ┌──────────────┐
+ │ *.csv │ ──▶  │ op;a;b;c  │──▶│ debezium.ucc_ind   │──▶ │ RocksDB          │──▶│ gRPC Service │
+ └───────┘      │ i / d     │   │ (InvertedIndexDelta)│   │ value-frequency  │   │ (Aggregator) │
+              ▲ └───────────┘ ▲ └────────────────────┘    │ + UCC oracle     │   └──────────────┘
+    workload-generator     Producer                       └──────────────────┘
 ```
 
-Each Kafka message is keyed by the *value* string and carries a `file_id`, a `column_id → signed_count` map (so inserts and deletes net out across a batch), and is encoded as protobuf. To exercise the delete path end-to-end, the producer synthesizes a small fraction of CDC-style deletes (some lagged across batches, some within the same batch).
+Each Kafka message is keyed by the *value* string and carries a `file_id` and a `column_id → signed_count` map (so inserts and deletes net out across a batch), encoded as protobuf.
+
+### Why a separate workload step
+
+The insert/delete stream lives in the data, not in the producer. That buys three things:
+
+- **Reproducibility** — a workload is a file. The same file replays identically across runs and producer versions, so benchmark numbers are comparable.
+- **Hand-written test cases** — you can write a six-line CSV that inserts a duplicate to kill a UCC candidate, then deletes it to restore candidacy, instead of hoping random sampling produces that shape.
+- **A free batch size** — signed deltas are additive, so the consumer reaches the same state under any batch size. Delete distances in a workload are measured in *rows*, never batches, which leaves `batchSize` a pure performance knob the producer can sweep. Larger batches cancel more insert/delete pairs before they ever reach Kafka; the producer reports how many.
 
 ## Components
+
+### Workload Generator
+`workload-generator` compiles a directory of plain CSVs into a replayable CDC workload, one output CSV per input file. Each row gains a leading `op` column holding `i` (insert) or `d` (delete), and every inserted row has a `deleteRate` chance of reappearing as a delete carrying the full row, a uniformly random number of rows later (capped by `maxGap`, and by the rows remaining so nothing clumps at end of file). A delete is always emitted after the insert it undoes, and the run is deterministic for a given `seed`.
+
+Because deletes repeat the whole row, the producer needs no state beyond the batch in hand — it reads `op`, picks a sign, and aggregates.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `-DinputDir` | `../../../data/TPCH` | Directory of source CSVs (walked recursively) |
+| `-DoutputDir` | `<inputDir>-workload` | Where the workload is written |
+| `-DdeleteRate` | `0.1` | Fraction of inserted rows that are later deleted |
+| `-DmaxGap` | `500000` | Upper bound on the insert → delete distance, in rows |
+| `-Dseed` | `42` | RNG seed |
 
 ### Master Node
 The Master Node (`kafka-master`) runs a gRPC service that aggregates partition summaries from all consumer instances. Each consumer periodically reports its partition state (file and column UCC candidates with violation counts) to the master node, which consolidates these reports to provide a global view of the system. The master node is essential for coordinating across multiple consumer partitions and generating final UCC determination across the entire dataset.
@@ -29,28 +50,36 @@ The Master Node (`kafka-master`) runs a gRPC service that aggregates partition s
 
 ## Running it
 
-Start Kafka, start the master node, start the consumer(s), then run the producer once per dataset.
+Build a workload once per dataset, then start Kafka, the master node, the consumer(s), and replay.
+
+Each step starts from the repo root, so steps 2–4 can each have their own terminal.
 
 ```bash
+# 0. Workload — compile data/TPCH into data/TPCH-workload (one-off per dataset)
+(cd src/modules/workload-generator && mvn clean install && \
+    mvn exec:java -Dexec.mainClass=com.linkmonitor.workload.WorkloadGenerator \
+        -DinputDir=../../../data/TPCH)
+
 # 1. Kafka broker
-cd src/modules/kafka
-docker compose up -d
+(cd src/modules/kafka && docker compose up -d)
 
 # 2. Master Node (gRPC server aggregating partition summaries)
-cd ../kafka-master
+cd src/modules/kafka-master
 mvn clean install
 mvn exec:java -Dexec.mainClass=com.linkmonitor.master.MasterNode
 
 # 3. Consumer (joins group link-monitor-group, persists state to a Docker volume)
-cd ../kafka-consumer
+cd src/modules/kafka-consumer
 docker compose build && docker compose up
 docker logs -f link-monitor-consumer    # use -d above; if you want to watch
 
-# 4. Producer — place CSVs under ./data (or pass -DdataDir=<path>)
-cd ../kafka-producer
+# 4. Producer — replays a workload directory (or pass -DdataDir=<path>)
+cd src/modules/kafka-producer
 mvn clean install
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
 ```
+
+The producer replays workloads only; pointing `-DdataDir` at a raw dataset fails fast with a message telling you to generate one first. It takes `-DbatchSize` (default 1000) and `-DflushPerBatch` (default true), and prints a summary of operations replayed, delta messages sent, values cancelled within a batch, and throughput. Changing `batchSize` never changes the consumer's final state — but replaying into a topic that already holds a workload does, so reset with `scripts/reset.sh` before each run.
 
 Tear everything down with `docker compose down` in each of `kafka/`, `kafka-master/`, and `kafka-consumer/`.
 
@@ -58,28 +87,25 @@ Tear everything down with `docker compose down` in each of `kafka/`, `kafka-mast
 
 To swap in a new dataset (or replay the algorithm from offset zero), wipe the consumer's RocksDB volume and recreate the Kafka topic. The producer recreates the topic on its next run.
 
+All paths below are from the repo root. `scripts/reset.sh` does the teardown in one step.
+
 ```bash
-# Stop and remove containers
-cd ../kafka-master
-# No container to stop (runs via Maven)
+# Stop the consumer and drop its RocksDB volume (the master node runs via Maven,
+# so there is no container to stop), then delete the Kafka topics.
+./scripts/reset.sh
 
-cd ../kafka-consumer
-docker compose down -v
+# Only when swapping in a new dataset — build its workload first
+(cd src/modules/workload-generator && \
+    mvn exec:java -Dexec.mainClass=com.linkmonitor.workload.WorkloadGenerator \
+        -DinputDir=../../../data/<dataset>)
 
-# Drop the Kafka topic so it gets recreated empty
-docker exec kafka /opt/kafka/bin/kafka-topics.sh \
-    --bootstrap-server localhost:9092 \
-    --delete --topic debezium.ucc_ind
+# Restart master node and consumer
+(cd src/modules/kafka-master && mvn exec:java -Dexec.mainClass=com.linkmonitor.master.MasterNode &)
+(cd src/modules/kafka-consumer && docker compose up -d)
 
-# Restart consumer (master node is started separately via Maven)
-cd ../kafka-master
-mvn exec:java -Dexec.mainClass=com.linkmonitor.master.MasterNode &
-
-cd ../kafka-consumer
-docker compose up -d
-
-# Re-run the producer with the new dataset
-cd ../kafka-producer
-mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
+# Replay
+(cd src/modules/kafka-producer && \
+    mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer \
+        -DdataDir=../../../data/<dataset>-workload)
 ```
 Resetting the Kafka consumer-group offset is **not** required: deleting and recreating the topic invalidates the group's stored offset, and `auto.offset.reset=earliest` makes the consumer read from offset 0 of the fresh topic.

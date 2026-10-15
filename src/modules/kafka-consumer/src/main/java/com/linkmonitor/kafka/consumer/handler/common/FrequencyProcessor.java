@@ -21,16 +21,13 @@ public final class FrequencyProcessor {
             int columnId = entry.getKey();
             int delta = entry.getValue();
 
-            // Register column attribute as known attribute in partition context
-            ctx.registerAttribute(UccStateKeys.packId(fileId, columnId));
+            byte[] countKey = StateKeys.countKey(fileId, columnId, value);
 
-            byte[] countKey = UccStateKeys.countKey(fileId, columnId, value);
-
-            int oldCount = UccStateKeys.decodeInt(ctx.get(countKey));
+            int oldCount = StateKeys.decodeInt(ctx.get(countKey));
             int newCount = Math.max(0, oldCount + delta);
 
             // Stage the authoritative count change into the batch and cache.
-            ctx.put(countKey, UccStateKeys.encodeInt(newCount));
+            ctx.put(countKey, StateKeys.encodeInt(newCount));
 
             // Record the transition for handlers to consume.
             ctx.recordTransition(countKey, oldCount, newCount);
