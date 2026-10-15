@@ -13,19 +13,34 @@ message FileViolationSummary {
   repeated ColumnViolation violations = 2;
 }
 
-message IndPair {
-  int32 source_file_id = 1;
-  int32 source_column_id = 2;
-  int32 target_file_id = 3;
-  int32 target_column_id = 4;
+// How many distinct values this attribute holds in this partition.
+message AttrDistinct {
+  int32 file_id = 1;
+  int32 column_id = 2;
+  int32 number = 3;
+}
+
+// How many distinct values the two attributes share in this partition.
+// Unordered: a pair is emitted once, canonically ordered by packed attribute id.
+message AttrIntersection {
+  int32 a_file_id = 1;
+  int32 a_column_id = 2;
+  int32 b_file_id = 3;
+  int32 b_column_id = 4;
   int32 number = 5;
 }
 
+// A partition contributes these two counts rather than a directed "missing" count.
+// Both only move when the partition directly observes a value entering or leaving
+// an attribute, so neither depends on the partition having heard of every attribute.
+// The master sums each across partitions; A subseteq B holds exactly when
+// distinct(A) == intersection(A, B).
 message AggregatedUccPartitionData {
   int32 partition_id = 1;
   repeated FileViolationSummary snapshot = 2;
   int64 snapshot_time_ms = 3;
-  repeated IndPair ind_snapshot = 4;
+  repeated AttrDistinct distinct_snapshot = 4;
+  repeated AttrIntersection intersection_snapshot = 5;
 }
 
 message Ack {

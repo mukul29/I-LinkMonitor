@@ -23,6 +23,9 @@
         <rocksdb.version>9.11.2</rocksdb.version>
         <caffeine.version>3.2.4</caffeine.version>
         <maven-shade-plugin.version>3.5.3</maven-shade-plugin.version>
+        <build-helper-maven-plugin.version>3.6.1</build-helper-maven-plugin.version>
+        <lombok.version>1.18.48</lombok.version>
+        <fastutil.version>8.5.18</fastutil.version>
     </properties>
 
     <dependencies>
@@ -78,6 +81,16 @@
             <version>4.13.2</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <version>${lombok.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>it.unimi.dsi</groupId>
+            <artifactId>fastutil</artifactId>
+            <version>${fastutil.version}</version>
+        </dependency>
     </dependencies>
 
     <build>
@@ -115,6 +128,28 @@
                             <goal>compile-custom</goal>
                             <goal>test-compile</goal>
                         </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- protobuf-maven-plugin registers the generated dirs as source roots at
+                 build time, which IDEs importing via m2e never see. Declare them
+                 explicitly so VSCode/Eclipse resolve the generated classes. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>${build-helper-maven-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>add-protobuf-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>add-source</goal></goals>
+                        <configuration>
+                            <sources>
+                                <source>${project.build.directory}/generated-sources/protobuf/java</source>
+                                <source>${project.build.directory}/generated-sources/protobuf/grpc-java</source>
+                            </sources>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>

@@ -3,7 +3,7 @@ package com.linkmonitor.kafka.consumer.handler.ucc;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
-import com.linkmonitor.kafka.consumer.handler.common.UccStateKeys;
+import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -29,11 +29,9 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
         for (Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
             int columnId = entry.getKey();
 
-            // Register column attribute as known attribute in WriteContext
-            long packed = UccStateKeys.packId(fileId, columnId);
-            ctx.registerAttribute(packed);
+            long packed = StateKeys.packId(fileId, columnId);
 
-            byte[] countKey = UccStateKeys.countKey(fileId, columnId, value);
+            byte[] countKey = StateKeys.countKey(fileId, columnId, value);
 
             try {
                 // The authoritative frequency has already been updated by FrequencyProcessor and
@@ -60,8 +58,8 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 // the 1<->2 boundary, so the WriteBatch stays smaller.
                 if (newViolations != oldViolations || current == null) {
                     violations.put(packed, newViolations);
-                    ctx.put(UccStateKeys.violationKey(fileId, columnId),
-                            UccStateKeys.encodeInt(newViolations));
+                    ctx.put(StateKeys.violationKey(fileId, columnId),
+                            StateKeys.encodeInt(newViolations));
                 }
 
             } catch (RocksDBException e) {
