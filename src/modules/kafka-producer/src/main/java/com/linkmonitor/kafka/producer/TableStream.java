@@ -9,14 +9,19 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 
-/** Lazily streams one CSV in fixed-size chunks; carries the table's DeletePool state. */
+/** Lazily streams one workload CSV in fixed-size chunks, decoding the leading op column. */
 class TableStream implements Closeable {
+
+    /** Operation column written by the workload-generator module. */
+    private static final String OP_COLUMN = "op";
+    private static final String OP_INSERT = "i";
+    private static final String OP_DELETE = "d";
 
     private static final CSVFormat CSV_FORMAT = CSVFormat.DEFAULT.builder()
             .setDelimiter(';')
@@ -29,8 +34,7 @@ class TableStream implements Closeable {
     final String tableName;
     final String fileName;                  // e.g. "XYZ.csv" — what the master reports
     final int fileId;
-    final Map<String, Integer> columnIds;   // header name -> column id (scoped per file)
-    final Producer.DeletePool pool;
+    final Map<String, Integer> columnIds;   // header name -> column id (scoped per file, op excluded)
     int batchNum = 0;
 
     private final CSVParser parser;
@@ -38,15 +42,31 @@ class TableStream implements Closeable {
     private final int batchSize;
     private int lineNo = 0;
 
-    TableStream(Path csvPath, int fileId, int batchSize, long seed) throws IOException {
+    TableStream(Path csvPath, int fileId, int batchSize) throws IOException {
         this.fileName = csvPath.getFileName().toString();
         this.tableName = this.fileName.substring(0, this.fileName.length() - ".csv".length());
         this.fileId = fileId;
         this.parser = CSVParser.parse(csvPath, StandardCharsets.UTF_8, CSV_FORMAT);
         this.iterator = parser.iterator();
-        this.columnIds = parser.getHeaderMap();   // header -> 0-based column index
         this.batchSize = batchSize;
-        this.pool = new Producer.DeletePool(new Random(seed));
+
+        // Ids stay 0-based over the *data* columns — the op column is transport
+        // metadata and must never reach the master's catalog as a UCC candidate.
+        Map<String, Integer> ids = new LinkedHashMap<>();
+        boolean sawOpColumn = false;
+        for (String header : parser.getHeaderNames()) {
+            if (OP_COLUMN.equalsIgnoreCase(header)) {
+                sawOpColumn = true;
+                continue;
+            }
+            ids.put(header, ids.size());
+        }
+        if (!sawOpColumn) {
+            parser.close();
+            throw new IOException(csvPath + " has no '" + OP_COLUMN + "' column. The producer replays "
+                    + "generated workloads — run the workload-generator module over the raw dataset first.");
+        }
+        this.columnIds = Collections.unmodifiableMap(ids);
     }
 
     List<Producer.CsvRow> nextBatch() {
@@ -54,9 +74,21 @@ class TableStream implements Closeable {
         while (iterator.hasNext() && batch.size() < batchSize) {
             CSVRecord rec = iterator.next();
             lineNo++;
-            batch.add(new Producer.CsvRow(lineNo, new LinkedHashMap<>(rec.toMap())));
+            Map<String, String> data = new LinkedHashMap<>(rec.toMap());
+            String op = data.remove(OP_COLUMN);
+            batch.add(new Producer.CsvRow(lineNo, signOf(op), data));
         }
         return batch;
+    }
+
+    private int signOf(String op) {
+        if (op != null) {
+            if (OP_INSERT.equalsIgnoreCase(op)) return +1;
+            if (OP_DELETE.equalsIgnoreCase(op)) return -1;
+        }
+        throw new IllegalStateException(String.format(
+                "%s line %d: unknown operation '%s' (expected '%s' or '%s')",
+                fileName, lineNo, op, OP_INSERT, OP_DELETE));
     }
 
     boolean hasMore() { return iterator.hasNext(); }

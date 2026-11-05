@@ -1,222 +1,147 @@
 package com.linkmonitor.kafka.consumer.handler;
 
-import com.linkmonitor.kafka.consumer.LinkEventProto;
-import com.linkmonitor.kafka.consumer.handler.common.*;
+import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
-import com.linkmonitor.kafka.consumer.store.PairRef;
 import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
-import com.linkmonitor.kafka.consumer.store.ReadCache;
-import com.linkmonitor.kafka.consumer.store.StateStore;
-import com.linkmonitor.kafka.consumer.store.WriteContext;
-import org.junit.Ignore;
+
 import org.junit.Test;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.*;
+import static com.linkmonitor.kafka.consumer.handler.TestPartition.subsetOf;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
-import static org.junit.Assert.*;
-
+/**
+ * Unary IND bookkeeping. Attributes are (file, column); A, B and C below are columns of
+ * file 1 unless a test says otherwise.
+ */
 public class IndHandlerTest {
 
-    @Test @Ignore
-    public void testSimpleSubsetAndNotSubset() throws Exception {
-        Path tmp = Files.createTempDirectory("state-");
-        StateStore store = new StateStore(tmp.toAbsolutePath().toString());
-        try {
-            ReadCache cache = new ReadCache(1000);
-            Map<Long,Integer> violations = new HashMap<>();
-            Map<PairRef,Integer> pairMissing = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
+    private static final int F = 1, A = 1, B = 2, C = 3;
 
+    @SuppressWarnings("unchecked")
+    private static TestPartition partition() throws Exception {
+        return new TestPartition(new UccHandler(), new IndHandler());
+    }
 
-            IndHandler ind = new IndHandler();
-            UccHandler ucc = new UccHandler();
-            CompositeTopicHandler composite = new CompositeTopicHandler(
-                new TopicHandler[]{ucc, ind}
-            );
+    /** A value in A alone, then in both, then in B alone — inclusion follows it each way. */
+    @Test
+    public void inclusionTracksValuesEnteringAndLeaving() throws Exception {
+        try (TestPartition p = partition()) {
+            p.send("v", F, A, 1).flush();
+            assertFalse("B holds nothing, so nothing is contained in it", subsetOf(F, A, F, B, p));
+            assertFalse("B holds nothing, so it is contained in nothing", subsetOf(F, B, F, A, p));
 
-            // value v enters A only
-            LinkEventProto.InvertedIndexDelta m1 = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("v")
-                    .setFileId(1)
-                    .putColumnDeltas(1,1)
-                    .build();
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"v", m1.toByteArray()), ctx);
-            ctx.flush();
+            p.send("v", F, B, 1).flush();
+            assertTrue("both hold v", subsetOf(F, A, F, B, p));
+            assertTrue("both hold v", subsetOf(F, B, F, A, p));
 
-            // pairMissing(A->B) should be 1 (v in A not in B); pairMissing(B->A) should be 0
-            byte[] pmAB = UccStateKeys.pairMissingKey(1,1,1,2);
-            byte[] pmBA = UccStateKeys.pairMissingKey(1,2,1,1);
-            assertEquals(1, UccStateKeys.decodeInt(store.get(pmAB)));
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pmBA)));
-
-            // now v enters B as well
-            LinkEventProto.InvertedIndexDelta m2 = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("v")
-                    .setFileId(1)
-                    .putColumnDeltas(2,1)
-                    .build();
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,1L,"v", m2.toByteArray()), ctx);
-            ctx.flush();
-
-            // now pairMissing both directions should be 0
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pmAB)));
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pmBA)));
-
-            // v leaves A
-            LinkEventProto.InvertedIndexDelta m3 = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("v")
-                    .setFileId(1)
-                    .putColumnDeltas(1,-1)
-                    .build();
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,2L,"v", m3.toByteArray()), ctx);
-            ctx.flush();
-
-            // now v in B only, so pairMissing(B->A)=1 and pairMissing(A->B)=0
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pmAB)));
-            assertEquals(1, UccStateKeys.decodeInt(store.get(pmBA)));
-
-        } finally {
-            store.close();
+            p.send("v", F, A, -1).flush();
+            assertFalse("A no longer holds v", subsetOf(F, A, F, B, p));
+            assertFalse("B holds v, A does not", subsetOf(F, B, F, A, p));
+            assertEquals("the shared value is gone", 0, p.sharedBy(F, A, F, B));
+            assertEquals(0, p.distinctOf(F, A));
         }
     }
 
+    /** Counts move on the 0/1 boundary only — a value going 1 -> 2 changes nothing. */
     @Test
-    public void testSelfPairsExcludedAndRepeatedPositiveNoChange() throws Exception {
-        Path tmp = Files.createTempDirectory("state-");
-        StateStore store = new StateStore(tmp.toAbsolutePath().toString());
-        try {
-            ReadCache cache = new ReadCache(1000);
-            Map<Long,Integer> violations = new HashMap<>();
-            Map<PairRef,Integer> pairMissing = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
+    public void repeatedOccurrencesOfTheSameValueChangeNothing() throws Exception {
+        try (TestPartition p = partition()) {
+            p.send("v", F, A, 1).flush();
+            int held = p.distinctOf(F, A);
 
-            IndHandler ind = new IndHandler();
-            CompositeTopicHandler composite = new CompositeTopicHandler(
-                new TopicHandler[]{new UccHandler(), ind}
-            );
+            p.send("v", F, A, 1).flush();
 
-            // enter v into attribute A
-            LinkEventProto.InvertedIndexDelta m1 = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("v")
-                    .setFileId(1)
-                    .putColumnDeltas(1,1)
-                    .build();
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"v", m1.toByteArray()), ctx);
-            ctx.flush();
-
-            // now apply positive->positive (1->2) for same attribute, should not change pairMissing
-            LinkEventProto.InvertedIndexDelta m2 = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("v")
-                    .setFileId(1)
-                    .putColumnDeltas(1,1)
-                    .build();
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,1L,"v", m2.toByteArray()), ctx);
-            ctx.flush();
-
-            // pairMissing self key should never exist; ensure no PAIRMISSING entries for self
-            byte[] pm = UccStateKeys.pairMissingKey(1,1,1,1);
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pm)));
-
-        } finally { store.close(); }
+            assertEquals("a second row with the same value adds no distinct value",
+                    held, p.distinctOf(F, A));
+            assertEquals("an attribute never pairs with itself", 0, p.sharedBy(F, A, F, A));
+        }
     }
 
-    @Test @Ignore
-    public void testMultipleValuesAndEmptyAttributes() throws Exception {
-        Path tmp = Files.createTempDirectory("state-");
-        StateStore store = new StateStore(tmp.toAbsolutePath().toString());
-        try {
-            ReadCache cache = new ReadCache(1000);
-            Map<Long,Integer> violations = new HashMap<>();
-            Map<PairRef,Integer> pairMissing = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, cache, violations, pairMissing);
+    /** Columns of one record gain the value together, and must still count as sharing it. */
+    @Test
+    public void columnsGainingAValueInTheSameRecordShareIt() throws Exception {
+        try (TestPartition p = partition()) {
+            p.send("a", F, A, 1, B, 1).flush();
 
-            // registry: A=(1,1), B=(1,2), C=(1,3) where C remains empty
-            IndHandler ind = new IndHandler();
-            CompositeTopicHandler composite = new CompositeTopicHandler(
-                new TopicHandler[]{new UccHandler(), ind}
-            );
-
-            // value a in A and B, value b in A only
-            LinkEventProto.InvertedIndexDelta va = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("a").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).build();
-            LinkEventProto.InvertedIndexDelta vb = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue("b").setFileId(1).putColumnDeltas(1,1).build();
-
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"a", va.toByteArray()), ctx);
-            composite.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,1L,"b", vb.toByteArray()), ctx);
-            ctx.flush();
-
-            // C empty => for source C, pairMissing(C,anything)=0 because Values(C) empty
-            byte[] pmCtoA = UccStateKeys.pairMissingKey(1,3,1,1);
-            assertEquals(0, UccStateKeys.decodeInt(store.get(pmCtoA)));
-
-            // For source A, target C: pairMissing(A,C) should be 2 (values a and b in A not in C)
-            byte[] pmAtoC = UccStateKeys.pairMissingKey(1,1,1,3);
-            assertEquals(2, UccStateKeys.decodeInt(store.get(pmAtoC)));
-
-        } finally { store.close(); }
+            assertEquals(1, p.sharedBy(F, A, F, B));
+            assertTrue(subsetOf(F, A, F, B, p));
+            assertTrue(subsetOf(F, B, F, A, p));
+        }
     }
 
-    @Test @Ignore
-    public void testMultiPartitionExample() throws Exception {
-        // P1: 101={A,C}, 102={A,B,C}
-        // P2: 103={A,B}
-        // Represent attributes: A=(1,1), B=(1,2), C=(1,3)
+    /** An attribute no value ever reaches contains nothing and is contained by nothing. */
+    @Test
+    public void attributesThatNeverAppearAreNotInclusions() throws Exception {
+        try (TestPartition p = partition()) {
+            p.send("a", F, A, 1, B, 1).send("b", F, A, 1).flush();
 
-        // Partition 1 store
-        Path tmp1 = Files.createTempDirectory("state-p1-");
-        StateStore s1 = new StateStore(tmp1.toAbsolutePath().toString());
-        // Partition 2 store
-        Path tmp2 = Files.createTempDirectory("state-p2-");
-        StateStore s2 = new StateStore(tmp2.toAbsolutePath().toString());
+            assertEquals(2, p.distinctOf(F, A));
+            assertEquals(1, p.distinctOf(F, B));
+            assertTrue("every value of B is in A", subsetOf(F, B, F, A, p));
+            assertFalse("A also holds b, which B lacks", subsetOf(F, A, F, B, p));
 
-        try {
-            ReadCache cache1 = new ReadCache(1000);
-            Map<Long,Integer> violations1 = new HashMap<>();
-            Map<PairRef,Integer> pairMissing1 = new HashMap<>();
-            WriteContext ctx1 = new WriteContext(s1, cache1, violations1, pairMissing1);
+            assertEquals("C was never seen", 0, p.distinctOf(F, C));
+            assertFalse("an empty attribute is not reported as contained", subsetOf(F, C, F, A, p));
+            assertFalse("nothing is contained in an empty attribute", subsetOf(F, A, F, C, p));
+        }
+    }
 
-            ReadCache cache2 = new ReadCache(1000);
-            Map<Long,Integer> violations2 = new HashMap<>();
-            Map<PairRef,Integer> pairMissing2 = new HashMap<>();
-            WriteContext ctx2 = new WriteContext(s2, cache2, violations2, pairMissing2);
+    /**
+     * The case that matters most: an inclusion that holds in one partition but not globally.
+     *
+     * Values reach partitions by hash of the value alone, so a partition sees an arbitrary
+     * slice and may never encounter a given attribute. Partition 2 below never sees C, which
+     * must not make C look like a superset of A.
+     */
+    @Test
+    public void inclusionMustHoldAcrossEveryPartition() throws Exception {
+        try (TestPartition p1 = partition(); TestPartition p2 = partition()) {
+            // partition 1: "101" and "102" land in A, B and C alike
+            p1.send("101", F, A, 1, B, 1, C, 1).send("102", F, A, 1, B, 1, C, 1);
+            p1.flush();
 
-            IndHandler ind1 = new IndHandler();
-            IndHandler ind2 = new IndHandler();
-            CompositeTopicHandler c1 = new CompositeTopicHandler(
-                new TopicHandler[]{new UccHandler(), ind1});
-            CompositeTopicHandler c2 = new CompositeTopicHandler(
-                new TopicHandler[]{new UccHandler(), ind2});
+            // partition 2: "103" reaches A and B only — C has no values here at all
+            p2.send("103", F, A, 1, B, 1);
+            p2.flush();
 
-            // P1: process 101: A,B,C; 102: A,B,C
-            LinkEventProto.InvertedIndexDelta r101 = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("101").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).putColumnDeltas(3,1).build();
-            LinkEventProto.InvertedIndexDelta r102 = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("102").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).putColumnDeltas(3,1).build();
-            c1.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,0L,"101", r101.toByteArray()), ctx1);
-            c1.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",0,1L,"102", r102.toByteArray()), ctx1);
-            ctx1.flush();
+            assertTrue("within partition 1 alone, every value of A is also in C",
+                    subsetOf(F, A, F, C, p1));
+            assertFalse("but globally A holds 103, which C lacks",
+                    subsetOf(F, A, F, C, p1, p2));
+            assertTrue("A and B hold the same values everywhere",
+                    subsetOf(F, A, F, B, p1, p2));
+            assertTrue("C's values are all in A", subsetOf(F, C, F, A, p1, p2));
+        }
+    }
 
-            // P2: process 103: A,B
-            LinkEventProto.InvertedIndexDelta r103 = LinkEventProto.InvertedIndexDelta.newBuilder().setValue("103").setFileId(1).putColumnDeltas(1,1).putColumnDeltas(2,1).build();
-            c2.dispatch(new org.apache.kafka.clients.consumer.ConsumerRecord<>("debezium.ucc_ind",1,0L,"103", r103.toByteArray()), ctx2);
-            ctx2.flush();
+    /** Inclusions span files; an attribute is (file, column), not column alone. */
+    @Test
+    public void inclusionsSpanFiles() throws Exception {
+        try (TestPartition p = partition()) {
+            p.send("x", 1, A, 1).send("x", 2, A, 1).send("y", 2, A, 1);
+            p.flush();
 
-            // Load pairMissing maps from both partitions
-            Map<PairRef,Integer> p1 = PartitionStateLoader.loadPairMissing(s1);
-            Map<PairRef,Integer> p2 = PartitionStateLoader.loadPairMissing(s2);
+            assertTrue("file 1 col A holds only x, which file 2 col A also has",
+                    subsetOf(1, A, 2, A, p));
+            assertFalse("file 2 col A also holds y", subsetOf(2, A, 1, A, p));
+        }
+    }
 
-            // In P1 local pairMissing(A,C)=0 (since all A's in P1 also in C there), in P2 local pairMissing(A,C)=1 (value 103 in A but not in C)
-            PairRef aC = new PairRef(1,1,1,3);
-            int p1val = p1.getOrDefault(aC, 0);
-            int p2val = p2.getOrDefault(aC, 0);
-            assertEquals(0, p1val);
-            assertEquals(1, p2val);
+    /** IND bookkeeping does not depend on the UCC handler running alongside it. */
+    @Test
+    public void worksWithoutTheUccHandler() throws Exception {
+        @SuppressWarnings("unchecked")
+        TopicHandler<InvertedIndexDelta>[] indOnly = new TopicHandler[]{ new IndHandler() };
 
-            // Global should be sum = 1
-            int global = p1val + p2val;
-            assertEquals(1, global);
+        try (TestPartition p = new TestPartition(indOnly)) {
+            p.send("100", F, A, 1, B, 1).send("200", F, A, 1);
+            p.flush();
 
-        } finally { s1.close(); s2.close(); }
+            assertFalse("A holds 200, which B lacks", subsetOf(F, A, F, B, p));
+            assertTrue("B holds only 100, which A has", subsetOf(F, B, F, A, p));
+        }
     }
 }

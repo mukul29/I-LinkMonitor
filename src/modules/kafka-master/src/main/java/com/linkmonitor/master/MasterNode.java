@@ -5,8 +5,12 @@ import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,7 +58,7 @@ public class MasterNode {
         }
     }
 
-    /** Directed pairMissing(source -> target) reference between two attributes. */
+    /** Directed source subseteq target reference between two attributes. */
     record IndPairRef(int srcFile, int srcCol, int tgtFile, int tgtCol) implements Comparable<IndPairRef> {
         private static final Comparator<IndPairRef> ORDER =
                 Comparator.comparingInt(IndPairRef::srcFile)
@@ -65,6 +69,18 @@ public class MasterNode {
         @Override
         public int compareTo(IndPairRef other) {
             return ORDER.compare(this, other);
+        }
+    }
+
+    /**
+     * Unordered pair of attributes, keying how many values the two share.
+     *
+     * Sharing is symmetric, so the two columns are sorted on construction and both directions
+     * of a pair land on the same entry — build these only through {@link #of}.
+     */
+    record SharedPairRef(ColumnRef first, ColumnRef second) {
+        static SharedPairRef of(ColumnRef a, ColumnRef b) {
+            return a.compareTo(b) <= 0 ? new SharedPairRef(a, b) : new SharedPairRef(b, a);
         }
     }
 
@@ -199,8 +215,8 @@ public class MasterNode {
             // latest data to see which columns are currently UCCs (0 violations everywhere).
             logCurrentUccs();
 
-            // Same combine-across-partitions idea, for unary INDs: a directed pair A -> B
-            // is a valid IND (A subseteq B) only if the summed pairMissing is 0 everywhere.
+            // Same combine-across-partitions idea, for unary INDs: A subseteq B when the
+            // values A holds everywhere are exactly the ones it shares with B.
             logCurrentInds();
 
             MasterMessagesProto.Ack ack = MasterMessagesProto.Ack.newBuilder()
@@ -248,25 +264,36 @@ public class MasterNode {
         }
 
         /**
-         * Combines the latest snapshot data from every partition, summing directed
-         * pairMissing(src -> tgt) contributions per attribute pair. A pair is a valid
-         * (current) unary IND — src subseteq tgt — only if the total pairMissing count
-         * across ALL partitions is exactly 0.
+         * Combines the latest snapshot from every partition and reads off the current unary
+         * INDs: A subseteq B exactly when A holds no value B lacks, i.e. when every one of A's
+         * distinct values is shared with B.
          *
-         * Values are distributed across Kafka partitions by hash of the value string
-         * alone (see Producer), independent of file/column, so no single partition's
-         * local pairMissing is authoritative on its own — only the sum across every
-         * partition's latest report reflects the true global count.
+         *   distinct(A) == intersection(A, B)
+         *
+         * Values are distributed across Kafka partitions by hash of the value string alone
+         * (see Producer), independent of file/column, so no partition's counts mean anything
+         * on their own. Both quantities sum cleanly though: a value lives in exactly one
+         * partition, so summing per-partition counts gives the global one.
+         *
+         * A pair absent from the intersection totals shares nothing, which is why the lookup
+         * below defaults to 0 rather than skipping the pair — the strongest INDs are precisely
+         * the ones whose attributes never co-occur with most others, and under a directed
+         * "how many are missing" formulation they would go unreported.
          */
         private void logCurrentInds() {
-            Map<IndPairRef, Long> pairMissingTotals = new TreeMap<>();
+            Map<ColumnRef, Long> distinctTotals = new TreeMap<>();
+            Map<SharedPairRef, Long> sharedTotals = new HashMap<>();
 
             for (MasterMessagesProto.AggregatedUccPartitionData partitionData : latestByPartition.values()) {
-                for (MasterMessagesProto.IndPair pair : partitionData.getIndSnapshotList()) {
-                    IndPairRef ref = new IndPairRef(
-                            pair.getSourceFileId(), pair.getSourceColumnId(),
-                            pair.getTargetFileId(), pair.getTargetColumnId());
-                    pairMissingTotals.merge(ref, (long) pair.getNumber(), Long::sum);
+                for (MasterMessagesProto.AttrDistinct d : partitionData.getDistinctSnapshotList()) {
+                    distinctTotals.merge(new ColumnRef(d.getFileId(), d.getColumnId()),
+                            (long) d.getNumber(), Long::sum);
+                }
+                for (MasterMessagesProto.AttrIntersection i : partitionData.getIntersectionSnapshotList()) {
+                    SharedPairRef pair = SharedPairRef.of(
+                            new ColumnRef(i.getAFileId(), i.getAColumnId()),
+                            new ColumnRef(i.getBFileId(), i.getBColumnId()));
+                    sharedTotals.merge(pair, (long) i.getNumber(), Long::sum);
                 }
             }
 
@@ -274,19 +301,36 @@ public class MasterNode {
                     + " partition(s)) ===="
                     + (catalog.isEmpty() ? "  [no catalog registered — showing raw ids]" : ""));
 
-            boolean foundInd = false;
-            for (Map.Entry<IndPairRef, Long> entry : pairMissingTotals.entrySet()) {
-                if (entry.getValue() == 0) {
-                    IndPairRef ref = entry.getKey();
-                    System.out.println("[master] IND candidate: "
-                            + catalog.label(ref.srcFile(), ref.srcCol())
-                            + " subseteq " + catalog.label(ref.tgtFile(), ref.tgtCol()));
-                    foundInd = true;
+            List<IndPairRef> found = new ArrayList<>();
+            for (Map.Entry<ColumnRef, Long> source : distinctTotals.entrySet()) {
+                long sourceDistinct = source.getValue();
+                // An attribute with no values is contained in everything; true, but it says
+                // nothing about the data, and it would pair with every other attribute.
+                if (sourceDistinct == 0) continue;
+
+                for (ColumnRef target : distinctTotals.keySet()) {
+                    if (source.getKey().equals(target)) continue;
+                    long shared = sharedTotals.getOrDefault(
+                            SharedPairRef.of(source.getKey(), target), 0L);
+                    if (shared == sourceDistinct) {
+                        found.add(new IndPairRef(source.getKey().fileId(), source.getKey().columnId(),
+                                target.fileId(), target.columnId()));
+                    }
                 }
             }
 
-            if (!foundInd) {
+            Collections.sort(found);
+            for (IndPairRef ref : found) {
+                System.out.println("[master] IND candidate: "
+                        + catalog.label(ref.srcFile(), ref.srcCol())
+                        + " subseteq " + catalog.label(ref.tgtFile(), ref.tgtCol()));
+            }
+
+            if (found.isEmpty()) {
                 System.out.println("[master] no current INDs");
+            } else {
+                System.out.println("[master] " + found.size() + " IND(s) over "
+                        + distinctTotals.size() + " attribute(s)");
             }
         }
     }
