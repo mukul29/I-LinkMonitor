@@ -1,5 +1,6 @@
 package com.linkmonitor.kafka.consumer.store;
 
+import com.linkmonitor.kafka.consumer.handler.fds.FdsWriteContext;
 import com.linkmonitor.kafka.consumer.handler.ind.IndWriteContext;
 
 import org.rocksdb.RocksDBException;
@@ -81,6 +82,11 @@ public final class WriteContext implements AutoCloseable {
     /** IND-specific state and bookkeeping for this batch. */
     public IndWriteContext ind() {
         return ind;
+    }
+
+    /** FD-specific state and bookkeeping for this batch. */
+    public FdsWriteContext fds() {
+        return new FdsWriteContext(this);
     }
 
     /** Record a frequency transition for a COUNT key (old->ne). */
