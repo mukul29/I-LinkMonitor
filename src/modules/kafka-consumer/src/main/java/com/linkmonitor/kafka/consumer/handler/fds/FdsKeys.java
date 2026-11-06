@@ -6,26 +6,31 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Binary key/value encoding for the two FD RocksDB buckets.
+ * Binary key/value encoding for the FD RocksDB buckets and validation tracking.
  *
  * Bucket 1 — FD_ROW (prefix 0x06):
  *   Stores a full row snapshot, written only for messages where lhsColId is the
  *   leftmost column (i.e. lhsColId < every rhsColId). This gives us a "tabular DB"
  *   where reading lhsColId=A + rhs={B:c, C:v} reconstructs the row A=s, B=c, C=v
  *   left to right.
- *
  *   Key layout  : [0x06][int32 fileId][int32 lhsColId][UTF-8 lhsValue]
  *   Value layout: repeated [ int32 rhsColId | int32 valueLen | UTF-8 rhsValue ]
  *
- * Bucket 2 — FD_PAIR (prefix 0x07):
- *   Tracks violations for every directed column pair (lhsCol -> rhsCol) per lhsValue.
- *   Written for EVERY incoming message (all column directions).
+ * Bucket 2 — FD Real-Time Validation:
+ *   1. Pair Count (prefix 0x07):
+ *      Tracks pair_count(a, b) for directed pair (lhsCol -> rhsCol).
+ *      Key layout  : [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][int32 lhsValLen][UTF-8 lhsVal][UTF-8 rhsVal]
+ *      Value layout: [int32 count]
  *
- *   Key layout  : [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
- *   Value layout: [ int32 firstRhsValLen | UTF-8 firstRhsValue | int32 violationCount ]
+ *   2. Distinct Targets (prefix 0x08):
+ *      Tracks distinct_targets(a) for directed pair (lhsCol -> rhsCol).
+ *      Key layout  : [0x08][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+ *      Value layout: [int32 distinctCount]
  *
- *   violationCount starts at 0 on first occurrence; increments each time a different
- *   rhsValue is seen for the same lhsValue. A missing key means the pair has never been seen.
+ *   3. Violations (prefix 0x09):
+ *      Tracks violations(A -> B) across the partition.
+ *      Key layout  : [0x09][int32 fileId][int32 lhsColId][int32 rhsColId]
+ *      Value layout: [int32 violationCount]
  */
 public final class FdsKeys {
 
@@ -90,17 +95,42 @@ public final class FdsKeys {
     }
 
     // -------------------------------------------------------------------------
-    // Bucket 2 — FD_PAIR keys
+    // Bucket 2 — FD Pair Count, Distinct Targets, and Violations keys
     // -------------------------------------------------------------------------
 
     /**
-     * Key for Bucket 2: one directed pair (lhsColId -> rhsColId) under (fileId, lhsValue).
-     * Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+     * Key for Bucket 2 pair_count(a, b): occurrences of (lhsValue, rhsValue) for directed pair (lhsColId -> rhsColId).
+     * Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][int32 lhsValLen][UTF-8 lhsVal][UTF-8 rhsVal]
      */
-    public static byte[] fdPairKey(int fileId, int lhsColId, int rhsColId, String lhsValue) {
+    public static byte[] fdPairCountKey(int fileId, int lhsColId, int rhsColId,
+                                        String lhsValue, String rhsValue) {
+        byte[] lhsBytes = lhsValue.getBytes(StandardCharsets.UTF_8);
+        byte[] rhsBytes = rhsValue.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(1 + 4 + 4 + 4 + 4 + lhsBytes.length + rhsBytes.length)
+                .put(StateKeys.FD_PAIR_PREFIX)
+                .putInt(fileId)
+                .putInt(lhsColId)
+                .putInt(rhsColId)
+                .putInt(lhsBytes.length)
+                .put(lhsBytes)
+                .put(rhsBytes)
+                .array();
+    }
+
+    /** Alias for {@link #fdPairCountKey}. */
+    public static byte[] fdPairKey(int fileId, int lhsColId, int rhsColId,
+                                   String lhsValue, String rhsValue) {
+        return fdPairCountKey(fileId, lhsColId, rhsColId, lhsValue, rhsValue);
+    }
+
+    /**
+     * Key for distinct_targets(a): how many distinct RHS values an LHS value maps to for (lhsColId -> rhsColId).
+     * Layout: [0x08][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+     */
+    public static byte[] fdDistinctTargetsKey(int fileId, int lhsColId, int rhsColId, String lhsValue) {
         byte[] valBytes = lhsValue.getBytes(StandardCharsets.UTF_8);
         return ByteBuffer.allocate(1 + 4 + 4 + 4 + valBytes.length)
-                .put(StateKeys.FD_PAIR_PREFIX)
+                .put(StateKeys.FD_DISTINCT_TARGETS_PREFIX)
                 .putInt(fileId)
                 .putInt(lhsColId)
                 .putInt(rhsColId)
@@ -108,9 +138,26 @@ public final class FdsKeys {
                 .array();
     }
 
+    /** Backward compatibility for previous 4-arg fdPairKey. */
+    public static byte[] fdPairKey(int fileId, int lhsColId, int rhsColId, String lhsValue) {
+        return fdDistinctTargetsKey(fileId, lhsColId, rhsColId, lhsValue);
+    }
+
+    /**
+     * Key for violations(A -> B): count of LHS values that have >= 2 distinct RHS targets for (lhsColId -> rhsColId).
+     * Layout: [0x09][int32 fileId][int32 lhsColId][int32 rhsColId]
+     */
+    public static byte[] fdViolationKey(int fileId, int lhsColId, int rhsColId) {
+        return ByteBuffer.allocate(1 + 4 + 4 + 4)
+                .put(StateKeys.FD_VIOLATION_PREFIX)
+                .putInt(fileId)
+                .putInt(lhsColId)
+                .putInt(rhsColId)
+                .array();
+    }
+
     /**
      * Encodes the pair value: the first RHS value seen + the current violation count.
-     * Layout: [ int32 firstRhsValLen | UTF-8 firstRhsValue | int32 violationCount ]
      */
     public static byte[] encodeFdPairValue(String firstRhsValue, int violationCount) {
         byte[] rhsBytes = firstRhsValue.getBytes(StandardCharsets.UTF_8);

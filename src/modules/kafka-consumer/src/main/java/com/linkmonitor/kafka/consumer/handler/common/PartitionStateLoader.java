@@ -79,6 +79,28 @@ public final class PartitionStateLoader {
         }
     }
 
+    public static void logFdCandidates(TopicPartition tp, StateStore store) throws RocksDBException {
+        byte[] from = { StateKeys.FD_VIOLATION_PREFIX };
+        byte[] to   = { (byte) (StateKeys.FD_VIOLATION_PREFIX + 1) };
+
+        List<String> validFds = new ArrayList<>();
+        int[] total = {0};
+
+        store.scan(from, to, (key, value) -> {
+            total[0]++;
+            if (StateKeys.decodeInt(value) == 0) {
+                ByteBuffer buf = ByteBuffer.wrap(key, 1, 12);
+                validFds.add("file=" + buf.getInt() + " " + buf.getInt() + "->" + buf.getInt());
+            }
+        });
+
+        if (total[0] > 0) {
+            System.out.printf("[FD] %s  %d/%d valid FDs: %s%n",
+                    tp, validFds.size(), total[0],
+                    validFds.isEmpty() ? "none" : String.join(", ", validFds));
+        }
+    }
+
     /**
      * Builds one partition summary message to be sent to the master node.
      * Uses direct file and column IDs to minimize message size.

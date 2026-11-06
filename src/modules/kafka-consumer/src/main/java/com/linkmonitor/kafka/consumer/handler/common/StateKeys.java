@@ -28,10 +28,17 @@ import java.nio.charset.StandardCharsets;
  *   Layout: [0x06][int32 fileId][int32 lhsColId][UTF-8 lhsValue]
  *   Value:  serialized pairs of [int32 rhsColId][int32 rhsValLen][UTF-8 rhsVal] ...
  *
- * FD Pair key (prefix 0x07): violation tracker for one directed column pair + one LHS value.
- *   Written for EVERY message (all LHS directions).
- *   Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
- *   Value:  [int32 firstRhsValLen][UTF-8 firstRhsVal][int32 violationCount]
+ * FD Pair Count key (prefix 0x07): how many rows have a given (lhsValue, rhsValue) pair for (A -> B).
+ *   Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][int32 lhsValLen][UTF-8 lhsVal][UTF-8 rhsVal]
+ *   Value:  [int32 count]
+ *
+ * FD Distinct Targets key (prefix 0x08): how many distinct RHS values an LHS value maps to for (A -> B).
+ *   Layout: [0x08][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+ *   Value:  [int32 distinctTargetsCount]
+ *
+ * FD Violation key (prefix 0x09): count of violating LHS values (distinct targets > 1) for (A -> B).
+ *   Layout: [0x09][int32 fileId][int32 lhsColId][int32 rhsColId]
+ *   Value:  [int32 violationCount]
  *
  * An attribute is one (file_id, column_id) pair packed into a long by {@link #packId}. Written
  * big-endian, those 8 bytes are identical to the two int32s laid end to end, so keys still sort
@@ -47,8 +54,10 @@ public final class StateKeys {
     public static final byte MEMBERSHIP_PREFIX = 0x03;
     public static final byte INTERSECTION_PREFIX = 0x04;
     public static final byte DISTINCT_PREFIX = 0x05;
-    public static final byte FD_ROW_PREFIX = 0x06;  // Bucket 1: tabular row snapshot
-    public static final byte FD_PAIR_PREFIX = 0x07;  // Bucket 2: directed pair violation tracker
+    public static final byte FD_ROW_PREFIX = 0x06;              // Bucket 1: tabular row snapshot
+    public static final byte FD_PAIR_PREFIX = 0x07;             // Bucket 2: pair count (a, b)
+    public static final byte FD_DISTINCT_TARGETS_PREFIX = 0x08; // distinct targets per (A=a -> B)
+    public static final byte FD_VIOLATION_PREFIX = 0x09;        // violation count per (A -> B)
 
     private StateKeys() {}
 

@@ -36,6 +36,7 @@ public final class WriteContext implements AutoCloseable {
     private final ReadCache readCache;
     private final Map<Long, Integer> violations;
     private final IndWriteContext ind;
+    private final FdsWriteContext fds;
     private long offset = StateStore.NO_OFFSET;
 
     // Transient frequency transitions recorded during processing of a single poll batch.
@@ -53,6 +54,7 @@ public final class WriteContext implements AutoCloseable {
         this.readCache = readCache;
         this.violations = violations;
         this.ind = new IndWriteContext(this, distinct, intersection);
+        this.fds = new FdsWriteContext(this);
     }
 
 
@@ -86,7 +88,7 @@ public final class WriteContext implements AutoCloseable {
 
     /** FD-specific state and bookkeeping for this batch. */
     public FdsWriteContext fds() {
-        return new FdsWriteContext(this);
+        return fds;
     }
 
     /** Record a frequency transition for a COUNT key (old->ne). */
