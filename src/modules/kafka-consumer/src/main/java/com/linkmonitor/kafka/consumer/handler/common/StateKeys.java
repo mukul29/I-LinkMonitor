@@ -23,15 +23,15 @@ import java.nio.charset.StandardCharsets;
  * Distinct key (prefix 0x05): how many distinct values an attribute holds.
  *   Layout: [0x05][int64 attribute]
  *
- * FD Row key (prefix 0x06): tabular snapshot of one row keyed by its leftmost column.
- *   Only written when lhsColId < every rhsColId (i.e. this IS the leftmost column's message).
- *   Layout: [0x06][int32 fileId][int32 lhsColId][UTF-8 lhsValue]
- *   Value:  serialized pairs of [int32 rhsColId][int32 rhsValLen][UTF-8 rhsVal] ...
+ * FD Occurrence key (prefix 0x06): co-occurrence counts for a directed column pair.
+ *   For each (fileId, lhsColId -> rhsColId, lhsValue), stores a map of
+ *   { rhsValue -> count } tracking how many rows have that particular combination.
+ *   Written for EVERY incoming FdRecord message (all LHS directions).
+ *   Layout: [0x06][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+ *   Value:  serialized map { UTF-8 rhsValue -> int32 count }
  *
- * FD Pair key (prefix 0x07): violation tracker for one directed column pair + one LHS value.
- *   Written for EVERY message (all LHS directions).
- *   Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
- *   Value:  [int32 firstRhsValLen][UTF-8 firstRhsVal][int32 violationCount]
+ *   FD violation check: if the map has more than 1 entry with count > 0,
+ *   then lhsCol -> rhsCol is violated for that lhsValue.
  *
  * An attribute is one (file_id, column_id) pair packed into a long by {@link #packId}. Written
  * big-endian, those 8 bytes are identical to the two int32s laid end to end, so keys still sort
@@ -47,8 +47,7 @@ public final class StateKeys {
     public static final byte MEMBERSHIP_PREFIX = 0x03;
     public static final byte INTERSECTION_PREFIX = 0x04;
     public static final byte DISTINCT_PREFIX = 0x05;
-    public static final byte FD_ROW_PREFIX = 0x06;  // Bucket 1: tabular row snapshot
-    public static final byte FD_PAIR_PREFIX = 0x07;  // Bucket 2: directed pair violation tracker
+    public static final byte FD_PREFIX = 0x06;  // FD co-occurrence counts per directed pair
 
     private StateKeys() {}
 
