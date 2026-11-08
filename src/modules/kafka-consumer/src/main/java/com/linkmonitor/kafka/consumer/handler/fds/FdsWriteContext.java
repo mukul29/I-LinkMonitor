@@ -1,11 +1,14 @@
 package com.linkmonitor.kafka.consumer.handler.fds;
 
 import com.linkmonitor.kafka.consumer.store.WriteContext;
+import com.linkmonitor.kafka.consumer.store.FdPair;
+import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 
 import org.rocksdb.RocksDBException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.HashMap;
 
 /**
  * FD-specific helper that wraps a {@link WriteContext} and provides read/write
@@ -22,9 +25,11 @@ import java.util.Map;
 public final class FdsWriteContext {
 
     private final WriteContext ctx;
+    private final Map<FdPair, Integer> violations;
 
-    public FdsWriteContext(WriteContext ctx) {
+    public FdsWriteContext(WriteContext ctx, Map<FdPair, Integer> violations) {
         this.ctx = ctx;
+        this.violations = violations != null ? violations : new HashMap<>();
     }
 
     // -------------------------------------------------------------------------
@@ -56,10 +61,11 @@ public final class FdsWriteContext {
             countMap = FdsKeys.decodeCountMap(existing);
         }
 
-        // Increment the count for this rhsValue (default 0 if absent, then +1)
+        boolean wasViolated = countMap.size() > 1;
         countMap.merge(rhsValue, 1, Integer::sum);
 
-        ctx.putUncached(key, FdsKeys.encodeCountMap(countMap));
+        ctx.put(key, FdsKeys.encodeCountMap(countMap));
+        updateViolationCount(fileId, lhsColId, rhsColId, wasViolated, countMap.size() > 1);
     }
 
     // -------------------------------------------------------------------------
@@ -84,6 +90,7 @@ public final class FdsWriteContext {
         }
 
         Map<String, Integer> countMap = FdsKeys.decodeCountMap(existing); // countMap = { "x": 3, "y": 1 }
+        boolean wasViolated = countMap.size() > 1;
 
         Integer currentCount = countMap.get(rhsValue);
         if (currentCount == null) {
@@ -99,11 +106,21 @@ public final class FdsWriteContext {
         }
 
         if (countMap.isEmpty()) {
-            // No rhs values left for this lhsValue — clean up the key entirely
-            ctx.deleteUncached(key);
+            ctx.delete(key);
         } else {
-            ctx.putUncached(key, FdsKeys.encodeCountMap(countMap));
+            ctx.put(key, FdsKeys.encodeCountMap(countMap));
         }
+        updateViolationCount(fileId, lhsColId, rhsColId, wasViolated, countMap.size() > 1);
+    }
+
+    private void updateViolationCount(int fileId, int lhsColId, int rhsColId,
+                                      boolean wasViolated, boolean isViolated)
+            throws RocksDBException {
+        if (wasViolated == isViolated) return;
+        FdPair pair = new FdPair(fileId, lhsColId, rhsColId);
+        int updated = Math.max(0, violations.getOrDefault(pair, 0) + (isViolated ? 1 : -1));
+        violations.put(pair, updated);
+        ctx.put(StateKeys.fdViolationKey(fileId, lhsColId, rhsColId), StateKeys.encodeInt(updated));
     }
 
     // -------------------------------------------------------------------------

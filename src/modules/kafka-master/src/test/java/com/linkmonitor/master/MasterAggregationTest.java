@@ -142,4 +142,75 @@ public class MasterAggregationTest {
         assertEquals("no intersections reported means no inclusions",
                 List.of(), indsAfterReporting(svc, onlyDistincts));
     }
+
+    @Test
+    public void fdSnapshotsAreCombinedAndUpdatedInRealtime() {
+        MasterNode.Catalog catalog = new MasterNode.Catalog();
+        catalog.register(MasterMessagesProto.CatalogSnapshot.newBuilder()
+                .setFdPartitionCount(2)
+                .addFiles(MasterMessagesProto.FileMetadata.newBuilder()
+                        .setFileId(FILE)
+                        .setFileName("t.csv")
+                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
+                                .setColumnId(A_COL).setName("A"))
+                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
+                                .setColumnId(B_COL).setName("B")))
+                .build());
+        MasterNode.PartitionSummaryServiceImpl svc =
+                new MasterNode.PartitionSummaryServiceImpl(catalog);
+
+        List<String> first = fdsAfterReporting(svc,
+                fdPartition(0, 1),
+                fdPartition(1, 2));
+        assertTrue(first.stream().anyMatch(s -> s.startsWith("FD violated: t.csv:A -> t.csv:B")));
+        assertTrue(first.stream().anyMatch(s -> s.startsWith("FD candidate: t.csv:B -> t.csv:A")));
+        assertTrue(first.stream().anyMatch(s -> s.contains("3 violating LHS value")));
+
+        List<String> afterDelete = fdsAfterReporting(svc,
+                fdPartition(0, 0),
+                fdPartition(1, 0));
+        assertTrue("replacing a partition snapshot must restore the FD",
+                afterDelete.stream().anyMatch(s -> s.startsWith("FD candidate: t.csv:A -> t.csv:B")));
+    }
+
+    private static MasterMessagesProto.AggregatedUccPartitionData fdPartition(int id, int violations) {
+        MasterMessagesProto.AggregatedUccPartitionData.Builder builder =
+                MasterMessagesProto.AggregatedUccPartitionData.newBuilder()
+                        .setPartitionId(id)
+                        .setTopicName("debezium.fds");
+        if (violations > 0) {
+            builder.addFdViolations(MasterMessagesProto.FdViolation.newBuilder()
+                    .setFileId(FILE)
+                    .setLhsColumnId(A_COL)
+                    .setRhsColumnId(B_COL)
+                    .setViolatingValues(violations));
+        }
+        return builder.build();
+    }
+
+    private static List<String> fdsAfterReporting(
+            MasterNode.PartitionSummaryServiceImpl svc,
+            MasterMessagesProto.AggregatedUccPartitionData... reports) {
+        PrintStream realOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            for (MasterMessagesProto.AggregatedUccPartitionData report : reports) {
+                svc.reportPartitionSummary(report, IGNORE_REPLY);
+            }
+        } finally {
+            System.setOut(realOut);
+        }
+
+        String out = captured.toString(StandardCharsets.UTF_8);
+        String last = out.substring(out.lastIndexOf("==== current FDs"));
+        List<String> result = new ArrayList<>();
+        for (String line : last.split("\n")) {
+            int candidate = line.indexOf("FD candidate: ");
+            int violated = line.indexOf("FD violated: ");
+            int at = candidate >= 0 ? candidate : violated;
+            if (at >= 0) result.add(line.substring(at).trim());
+        }
+        return result;
+    }
 }

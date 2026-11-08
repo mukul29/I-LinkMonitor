@@ -5,7 +5,9 @@ import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrDistinct;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrIntersection;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.FileViolationSummary;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.FdViolation;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
+import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
@@ -57,6 +59,17 @@ public final class PartitionStateLoader {
         return result;
     }
 
+    public static Map<FdPair, Integer> loadFdViolations(StateStore store) throws RocksDBException {
+        Map<FdPair, Integer> result = new HashMap<>();
+        byte[] from = { StateKeys.FD_VIOLATION_PREFIX };
+        byte[] to = { (byte) (StateKeys.FD_VIOLATION_PREFIX + 1) };
+        store.scan(from, to, (key, value) -> {
+            ByteBuffer buf = ByteBuffer.wrap(key, 1, 12);
+            result.put(new FdPair(buf.getInt(), buf.getInt(), buf.getInt()), StateKeys.decodeInt(value));
+        });
+        return result;
+    }
+
     public static void logUccCandidates(TopicPartition tp, StateStore store) throws RocksDBException {
         byte[] from = { StateKeys.VIOLATION_PREFIX };
         byte[] to   = { (byte) (StateKeys.VIOLATION_PREFIX + 1) };
@@ -86,7 +99,8 @@ public final class PartitionStateLoader {
     public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
                                                                    Map<Long, Integer> violations,
                                                                    Map<Long, Integer> distinct,
-                                                                   Map<AttrPair, Integer> intersection) {
+                                                                   Map<AttrPair, Integer> intersection,
+                                                                   Map<FdPair, Integer> fdViolations) {
         Map<Integer, Map<Integer, Integer>> byFile = new HashMap<>();
 
         if (violations != null) {
@@ -103,6 +117,7 @@ public final class PartitionStateLoader {
 
         AggregatedUccPartitionData.Builder builder = AggregatedUccPartitionData.newBuilder()
                 .setPartitionId(tp.partition())
+                .setTopicName(tp.topic())
                 .setSnapshotTimeMs(System.currentTimeMillis());
 
         for (Map.Entry<Integer, Map<Integer, Integer>> fileEntry : byFile.entrySet()) {
@@ -143,6 +158,19 @@ public final class PartitionStateLoader {
                         .setBColumnId(pair.largerCol())
                         .setNumber(e.getValue())
                         .build());
+            }
+
+            if (fdViolations != null) {
+                for (Map.Entry<FdPair, Integer> e : fdViolations.entrySet()) {
+                    if (e.getValue() <= 0) continue;
+                    FdPair pair = e.getKey();
+                    builder.addFdViolations(FdViolation.newBuilder()
+                            .setFileId(pair.fileId())
+                            .setLhsColumnId(pair.lhsColumnId())
+                            .setRhsColumnId(pair.rhsColumnId())
+                            .setViolatingValues(e.getValue())
+                            .build());
+                }
             }
         }
 

@@ -22,6 +22,7 @@ message FileMetadata {
 message CatalogSnapshot {
   string producer_id = 1;
   repeated FileMetadata files = 2;
+  int32 fd_partition_count = 3;
 }
 
 message Ack {

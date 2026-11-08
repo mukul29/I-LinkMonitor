@@ -84,6 +84,19 @@ public class MasterNode {
         }
     }
 
+    private record SummaryPartition(String topic, int partition) {}
+
+    private record FdRef(int fileId, int lhsColumnId, int rhsColumnId)
+            implements Comparable<FdRef> {
+        @Override
+        public int compareTo(FdRef other) {
+            int order = Integer.compare(fileId, other.fileId);
+            if (order == 0) order = Integer.compare(lhsColumnId, other.lhsColumnId);
+            if (order == 0) order = Integer.compare(rhsColumnId, other.rhsColumnId);
+            return order;
+        }
+    }
+
     /**
      * What the integer ids in the stream mean, as registered by the producer over
      * {@link CatalogServiceImpl}. Written once at producer startup, read on every
@@ -93,8 +106,10 @@ public class MasterNode {
         private record FileEntry(String fileName, Map<Integer, String> columnNames) {}
 
         private final Map<Integer, FileEntry> files = new ConcurrentHashMap<>();
+        private volatile int fdPartitionCount;
 
         void register(MasterMessagesProto.CatalogSnapshot snapshot) {
+            fdPartitionCount = snapshot.getFdPartitionCount();
             for (MasterMessagesProto.FileMetadata file : snapshot.getFilesList()) {
                 Map<Integer, String> columnNames = new LinkedHashMap<>();
                 for (MasterMessagesProto.ColumnMetadata column : file.getColumnsList()) {
@@ -107,6 +122,7 @@ public class MasterNode {
         MasterMessagesProto.CatalogSnapshot toSnapshot() {
             MasterMessagesProto.CatalogSnapshot.Builder builder = MasterMessagesProto.CatalogSnapshot.newBuilder();
             builder.setProducerId("");
+            builder.setFdPartitionCount(fdPartitionCount);
             for (Map.Entry<Integer, FileEntry> e : files.entrySet()) {
                 MasterMessagesProto.FileMetadata.Builder fb = MasterMessagesProto.FileMetadata.newBuilder()
                         .setFileId(e.getKey())
@@ -124,6 +140,21 @@ public class MasterNode {
 
         boolean isEmpty() {
             return files.isEmpty();
+        }
+
+        int fdPartitionCount() {
+            return fdPartitionCount;
+        }
+
+        List<ColumnRef> columns() {
+            List<ColumnRef> result = new ArrayList<>();
+            for (Map.Entry<Integer, FileEntry> file : files.entrySet()) {
+                for (Integer columnId : file.getValue().columnNames().keySet()) {
+                    result.add(new ColumnRef(file.getKey(), columnId));
+                }
+            }
+            Collections.sort(result);
+            return result;
         }
 
         /** Falls back to the raw id when the producer hasn't registered (yet). */
@@ -184,7 +215,7 @@ public class MasterNode {
     }
 
     static class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.PartitionSummaryServiceImplBase {
-        private final Map<Integer, MasterMessagesProto.AggregatedUccPartitionData> latestByPartition =
+        private final Map<SummaryPartition, MasterMessagesProto.AggregatedUccPartitionData> latestByPartition =
                 new ConcurrentHashMap<>();
         private final Catalog catalog;
 
@@ -197,8 +228,10 @@ public class MasterNode {
                 MasterMessagesProto.AggregatedUccPartitionData request,
                 StreamObserver<MasterMessagesProto.Ack> responseObserver) {
 
-            latestByPartition.put(request.getPartitionId(), request);
-            System.out.println("[master] received summary for partition " + request.getPartitionId());
+            String topic = request.getTopicName().isBlank() ? "unknown" : request.getTopicName();
+            latestByPartition.put(new SummaryPartition(topic, request.getPartitionId()), request);
+            System.out.println("[master] received summary for " + topic
+                    + " partition " + request.getPartitionId());
 
             for (int i = 0; i < request.getSnapshotCount(); i++) {
                 MasterMessagesProto.FileViolationSummary fileSummary = request.getSnapshot(i);
@@ -218,6 +251,7 @@ public class MasterNode {
             // Same combine-across-partitions idea, for unary INDs: A subseteq B when the
             // values A holds everywhere are exactly the ones it shares with B.
             logCurrentInds();
+            logCurrentFds();
 
             MasterMessagesProto.Ack ack = MasterMessagesProto.Ack.newBuilder()
                     .setAccepted(true)
@@ -331,6 +365,64 @@ public class MasterNode {
             } else {
                 System.out.println("[master] " + found.size() + " IND(s) over "
                         + distinctTotals.size() + " attribute(s)");
+            }
+        }
+
+        /**
+         * Each determinant value is Kafka-keyed to one partition, so that partition can
+         * decide whether the value violates an FD. Summing those per-value counters gives
+         * the global number of violating determinant values for each directed column pair.
+         */
+        private void logCurrentFds() {
+            int expectedPartitions = catalog.fdPartitionCount();
+            long reportedPartitions = latestByPartition.keySet().stream()
+                    .filter(p -> "debezium.fds".equals(p.topic()))
+                    .map(SummaryPartition::partition)
+                    .distinct()
+                    .count();
+
+            System.out.println("[master] ==== current FDs (combined across "
+                    + reportedPartitions + " FD partition(s)) ====");
+            if (expectedPartitions <= 0 || reportedPartitions < expectedPartitions) {
+                System.out.println("[master] waiting for FD partition snapshots ("
+                        + reportedPartitions + "/" + expectedPartitions + ")");
+                return;
+            }
+
+            Map<FdRef, Long> violationTotals = new TreeMap<>();
+            for (Map.Entry<SummaryPartition, MasterMessagesProto.AggregatedUccPartitionData> entry
+                    : latestByPartition.entrySet()) {
+                if (!"debezium.fds".equals(entry.getKey().topic())) continue;
+                for (MasterMessagesProto.FdViolation violation
+                        : entry.getValue().getFdViolationsList()) {
+                    FdRef ref = new FdRef(violation.getFileId(),
+                            violation.getLhsColumnId(), violation.getRhsColumnId());
+                    violationTotals.merge(ref, (long) violation.getViolatingValues(), Long::sum);
+                }
+            }
+
+            List<ColumnRef> columns = catalog.columns();
+            boolean foundValid = false;
+            boolean foundViolation = false;
+            for (ColumnRef lhs : columns) {
+                for (ColumnRef rhs : columns) {
+                    if (lhs.fileId() != rhs.fileId() || lhs.equals(rhs)) continue;
+                    FdRef ref = new FdRef(lhs.fileId(), lhs.columnId(), rhs.columnId());
+                    long violatingValues = violationTotals.getOrDefault(ref, 0L);
+                    String dependency = catalog.label(lhs.fileId(), lhs.columnId())
+                            + " -> " + catalog.label(rhs.fileId(), rhs.columnId());
+                    if (violatingValues == 0) {
+                        System.out.println("[master] FD candidate: " + dependency);
+                        foundValid = true;
+                    } else {
+                        System.out.println("[master] FD violated: " + dependency
+                                + " (" + violatingValues + " violating LHS value(s))");
+                        foundViolation = true;
+                    }
+                }
+            }
+            if (!foundValid && !foundViolation) {
+                System.out.println("[master] no FD candidates (each file needs at least two columns)");
             }
         }
     }

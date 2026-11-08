@@ -51,7 +51,7 @@ public class FdsHandler extends TopicHandler<FdRecord> {
         Map<Integer, String> rhsColumns = msg.getRhsColumnsMap();
 
         try {
-            FdsWriteContext fds = new FdsWriteContext(ctx);
+            FdsWriteContext fds = ctx.fds();
 
             // For each RHS column in this message, update the co-occurrence count map
             for (Map.Entry<Integer, String> rhs : rhsColumns.entrySet()) {

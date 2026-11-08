@@ -4,6 +4,7 @@ import com.linkmonitor.kafka.consumer.handler.common.HandlerFactory;
 import com.linkmonitor.kafka.consumer.handler.common.PartitionStateLoader;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
+import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
@@ -48,6 +49,7 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, Map<Long, Integer>> violationsMaps = new HashMap<>();
     private final Map<TopicPartition, Map<Long, Integer>> distinctMaps = new HashMap<>();
     private final Map<TopicPartition, Map<AttrPair, Integer>> intersectionMaps = new HashMap<>();
+    private final Map<TopicPartition, Map<FdPair, Integer>> fdViolationMaps = new HashMap<>();
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
 
@@ -99,11 +101,13 @@ public final class ConsumerWorker implements Runnable {
                             // local IND contribution: distinct counts and shared-value counts
                             distinctMaps.put(tp, PartitionStateLoader.loadDistinct(store));
                             intersectionMaps.put(tp, PartitionStateLoader.loadIntersections(store));
+                            fdViolationMaps.put(tp, PartitionStateLoader.loadFdViolations(store));
                             readCaches.put(tp, new ReadCache(READ_CACHE_MAX_ENTRIES));
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
                                 consumer.seek(tp, storedOffset + 1);
                             }
+                            reportSummary(tp);
                         } catch (RocksDBException e) {
                             throw new RuntimeException("Failed to open state store at " + path, e);
                         }
@@ -117,6 +121,7 @@ public final class ConsumerWorker implements Runnable {
                         violationsMaps.remove(tp);
                         distinctMaps.remove(tp);
                         intersectionMaps.remove(tp);
+                        fdViolationMaps.remove(tp);
                         readCaches.remove(tp);
                         if (store != null) {
                             store.close();
@@ -148,7 +153,8 @@ public final class ConsumerWorker implements Runnable {
 
                     try (WriteContext ctx = new WriteContext(store, readCaches.get(tp),
                             violationsMaps.get(tp),
-                            distinctMaps.get(tp), intersectionMaps.get(tp))) {
+                            distinctMaps.get(tp), intersectionMaps.get(tp),
+                            fdViolationMaps.get(tp))) {
                         for (ConsumerRecord<String, byte[]> record : partRecords) {
                             TopicHandler<?> handler = HandlerFactory.getHandler(record.topic());
                             if (handler != null) {
@@ -177,10 +183,7 @@ public final class ConsumerWorker implements Runnable {
                         StateStore store = stores.get(tp);
                         if (store != null) {
                             try {
-                                var summary = PartitionStateLoader.buildPartitionSummary(
-                                        tp, violationsMaps.get(tp),
-                                        distinctMaps.get(tp), intersectionMaps.get(tp));
-                                summaryClient.report(summary);
+                                reportSummary(tp);
                             } catch (Exception e) {
                                 System.err.println(e.getMessage());
                             }
@@ -196,5 +199,12 @@ public final class ConsumerWorker implements Runnable {
             summaryClient.closeQuietly();
             consumer.close();
         }
+    }
+
+    private void reportSummary(TopicPartition tp) {
+        var summary = PartitionStateLoader.buildPartitionSummary(
+                tp, violationsMaps.get(tp), distinctMaps.get(tp),
+                intersectionMaps.get(tp), fdViolationMaps.get(tp));
+        summaryClient.report(summary);
     }
 }
