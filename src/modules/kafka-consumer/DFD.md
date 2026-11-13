@@ -34,9 +34,10 @@ flowchart LR
   keyed by file, LHS column, and LHS value. `FdsHandler` maintains RHS occurrence counts and
   per-pair violation totals in RocksDB. Each consumer partition includes its FD violation
   snapshot in the same gRPC summary message used for UCC/IND state; the master replaces that
-  partition's latest snapshot and prints globally aggregated FD candidates and violations once
-  all configured FD partitions have reported. FD snapshots are sent on partition assignment
-  and after each consumed batch.
+  partition's latest snapshot and immediately prints FD candidates and violations aggregated
+  from the snapshots currently reported. Results refresh as additional partition snapshots
+  arrive, so early output can change. FD snapshots are sent on partition assignment and after
+  each consumed batch.
 
 ## Target architecture
 

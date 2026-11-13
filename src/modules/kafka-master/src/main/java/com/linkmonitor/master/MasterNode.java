@@ -142,10 +142,6 @@ public class MasterNode {
             return files.isEmpty();
         }
 
-        int fdPartitionCount() {
-            return fdPartitionCount;
-        }
-
         List<ColumnRef> columns() {
             List<ColumnRef> result = new ArrayList<>();
             for (Map.Entry<Integer, FileEntry> file : files.entrySet()) {
@@ -370,11 +366,10 @@ public class MasterNode {
 
         /**
          * Each determinant value is Kafka-keyed to one partition, so that partition can
-         * decide whether the value violates an FD. Summing those per-value counters gives
-         * the global number of violating determinant values for each directed column pair.
+         * decide whether the value violates an FD. Summing the currently reported per-value
+         * counters gives the observed violation count for each directed column pair.
          */
         private void logCurrentFds() {
-            int expectedPartitions = catalog.fdPartitionCount();
             long reportedPartitions = latestByPartition.keySet().stream()
                     .filter(p -> "debezium.fds".equals(p.topic()))
                     .map(SummaryPartition::partition)
@@ -382,10 +377,9 @@ public class MasterNode {
                     .count();
 
             System.out.println("[master] ==== current FDs (combined across "
-                    + reportedPartitions + " FD partition(s)) ====");
-            if (expectedPartitions <= 0 || reportedPartitions < expectedPartitions) {
-                System.out.println("[master] waiting for FD partition snapshots ("
-                        + reportedPartitions + "/" + expectedPartitions + ")");
+                    + reportedPartitions + " reported FD partition(s)) ====");
+            if (reportedPartitions == 0) {
+                System.out.println("[master] no FD partition snapshots received yet");
                 return;
             }
 
@@ -412,7 +406,7 @@ public class MasterNode {
                     String dependency = catalog.label(lhs.fileId(), lhs.columnId())
                             + " -> " + catalog.label(rhs.fileId(), rhs.columnId());
                     if (violatingValues == 0) {
-                        System.out.println("[master] FD candidate: " + dependency);
+                        //System.out.println("[master] FD candidate: " + dependency); //returns everytime a new row added
                         foundValid = true;
                     } else {
                         System.out.println("[master] FD violated: " + dependency
