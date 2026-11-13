@@ -174,7 +174,9 @@ public class Producer {
     /** Snapshots every open stream's file name and CSV headers for the master node. */
     private static MasterCatalogProto.CatalogSnapshot buildCatalog(List<TableStream> streams) {
         MasterCatalogProto.CatalogSnapshot.Builder snapshot =
-                MasterCatalogProto.CatalogSnapshot.newBuilder().setProducerId(producerId());
+                MasterCatalogProto.CatalogSnapshot.newBuilder()
+                        .setProducerId(producerId())
+                        .setFdPartitionCount(NUM_PARTITIONS);
 
         for (TableStream s : streams) {
             MasterCatalogProto.FileMetadata.Builder file = MasterCatalogProto.FileMetadata.newBuilder()
@@ -218,6 +220,13 @@ public class Producer {
             if (!toCreate.isEmpty()) {
                 admin.createTopics(toCreate).all().get();
                 toCreate.forEach(t -> System.out.printf("Created topic '%s'%n", t.name()));
+            }
+            int fdPartitions = admin.describeTopics(List.of(TOPIC_FD)).all().get()
+                    .get(TOPIC_FD).partitions().size();
+            if (fdPartitions != NUM_PARTITIONS) {
+                throw new IllegalStateException("Topic '" + TOPIC_FD + "' has " + fdPartitions
+                        + " partitions; FD aggregation expects " + NUM_PARTITIONS
+                        + ". Recreate the topic or update NUM_PARTITIONS.");
             }
             Arrays.stream(TOPICS)
                     .filter(existing::contains)

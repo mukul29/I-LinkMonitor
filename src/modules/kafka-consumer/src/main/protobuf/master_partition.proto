@@ -30,6 +30,15 @@ message AttrIntersection {
   int32 number = 5;
 }
 
+// Number of distinct LHS values that currently map to multiple RHS values
+// for this directed dependency in this Kafka partition.
+message FdViolation {
+  int32 file_id = 1;
+  int32 lhs_column_id = 2;
+  int32 rhs_column_id = 3;
+  int32 violating_values = 4;
+}
+
 // A partition contributes these two counts rather than a directed "missing" count.
 // Both only move when the partition directly observes a value entering or leaving
 // an attribute, so neither depends on the partition having heard of every attribute.
@@ -41,6 +50,8 @@ message AggregatedUccPartitionData {
   int64 snapshot_time_ms = 3;
   repeated AttrDistinct distinct_snapshot = 4;
   repeated AttrIntersection intersection_snapshot = 5;
+  string topic_name = 6;
+  repeated FdViolation fd_violations = 7;
 }
 
 message Ack {

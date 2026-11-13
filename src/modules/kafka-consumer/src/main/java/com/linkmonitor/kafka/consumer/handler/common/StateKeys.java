@@ -23,11 +23,24 @@ import java.nio.charset.StandardCharsets;
  * Distinct key (prefix 0x05): how many distinct values an attribute holds.
  *   Layout: [0x05][int64 attribute]
  *
+ * FD Occurrence key (prefix 0x06): co-occurrence counts for a directed column pair.
+ *   For each (fileId, lhsColId -> rhsColId, lhsValue), stores a map of
+ *   { rhsValue -> count } tracking how many rows have that particular combination.
+ *   Written for EVERY incoming FdRecord message (all LHS directions).
+ *   Layout: [0x06][int32 fileId][int32 lhsColId][int32 rhsColId][UTF-8 lhsValue]
+ *   Value:  serialized map { UTF-8 rhsValue -> int32 count }
+ *
+ *   FD violation check: if the map has more than 1 entry with count > 0,
+ *   then lhsCol -> rhsCol is violated for that lhsValue.
+ *
+ * FD violation key (prefix 0x07): number of violating LHS values per directed column pair.
+ *   Layout: [0x07][int32 fileId][int32 lhsColId][int32 rhsColId]
+ *
  * An attribute is one (file_id, column_id) pair packed into a long by {@link #packId}. Written
  * big-endian, those 8 bytes are identical to the two int32s laid end to end, so keys still sort
  * by file_id then column_id and the ranges below stay scannable.
  *
- * All four keyspaces share one RocksDB per partition, so the prefix constants below are the
+ * All keyspaces share one RocksDB per partition, so the prefix constants below are the
  * allocation registry: a new keyspace takes the next free byte.
  */
 public final class StateKeys {
@@ -37,6 +50,8 @@ public final class StateKeys {
     public static final byte MEMBERSHIP_PREFIX = 0x03;
     public static final byte INTERSECTION_PREFIX = 0x04;
     public static final byte DISTINCT_PREFIX = 0x05;
+    public static final byte FD_PREFIX = 0x06;  // FD co-occurrence counts per directed pair
+    public static final byte FD_VIOLATION_PREFIX = 0x07;
 
     private StateKeys() {}
 
@@ -130,6 +145,15 @@ public final class StateKeys {
         return ByteBuffer.allocate(1 + 8)
                 .put(DISTINCT_PREFIX)
                 .putLong(attr)
+                .array();
+    }
+
+    public static byte[] fdViolationKey(int fileId, int lhsColId, int rhsColId) {
+        return ByteBuffer.allocate(1 + 4 + 4 + 4)
+                .put(FD_VIOLATION_PREFIX)
+                .putInt(fileId)
+                .putInt(lhsColId)
+                .putInt(rhsColId)
                 .array();
     }
 
