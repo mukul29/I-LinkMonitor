@@ -406,7 +406,7 @@ public class MasterNode {
                     String dependency = catalog.label(lhs.fileId(), lhs.columnId())
                             + " -> " + catalog.label(rhs.fileId(), rhs.columnId());
                     if (violatingValues == 0) {
-                        //System.out.println("[master] FD candidate: " + dependency); //returns everytime a new row added
+                        System.out.println("[master] FD candidate: " + dependency); //returns everytime a new row added or a row becomes valid FD
                         foundValid = true;
                     } else {
                         System.out.println("[master] FD violated: " + dependency
