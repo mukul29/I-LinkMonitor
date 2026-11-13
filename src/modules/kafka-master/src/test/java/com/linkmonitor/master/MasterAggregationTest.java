@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -147,7 +148,6 @@ public class MasterAggregationTest {
     public void fdSnapshotsAreCombinedAndUpdatedInRealtime() {
         MasterNode.Catalog catalog = new MasterNode.Catalog();
         catalog.register(MasterMessagesProto.CatalogSnapshot.newBuilder()
-                .setFdPartitionCount(2)
                 .addFiles(MasterMessagesProto.FileMetadata.newBuilder()
                         .setFileId(FILE)
                         .setFileName("t.csv")
@@ -159,9 +159,15 @@ public class MasterAggregationTest {
         MasterNode.PartitionSummaryServiceImpl svc =
                 new MasterNode.PartitionSummaryServiceImpl(catalog);
 
-        List<String> first = fdsAfterReporting(svc,
-                fdPartition(0, 1),
-                fdPartition(1, 2));
+        String firstReport = fdOutputAfterReporting(svc, fdPartition(0, 1));
+        assertTrue("FD violations should be visible before every partition reports",
+                firstReport.contains("FD violated: t.csv:A -> t.csv:B (1 violating LHS value(s))"));
+        assertTrue("FD candidates should be visible before every partition reports",
+                firstReport.contains("FD candidate: t.csv:B -> t.csv:A"));
+        assertTrue(firstReport.contains("combined across 1 reported FD partition(s)"));
+        assertFalse(firstReport.contains("waiting for FD partition snapshots"));
+
+        List<String> first = fdsAfterReporting(svc, fdPartition(1, 2));
         assertTrue(first.stream().anyMatch(s -> s.startsWith("FD violated: t.csv:A -> t.csv:B")));
         assertTrue(first.stream().anyMatch(s -> s.startsWith("FD candidate: t.csv:B -> t.csv:A")));
         assertTrue(first.stream().anyMatch(s -> s.contains("3 violating LHS value")));
@@ -191,6 +197,22 @@ public class MasterAggregationTest {
     private static List<String> fdsAfterReporting(
             MasterNode.PartitionSummaryServiceImpl svc,
             MasterMessagesProto.AggregatedUccPartitionData... reports) {
+        String out = fdOutputAfterReporting(svc, reports);
+
+        String last = out.substring(out.lastIndexOf("==== current FDs"));
+        List<String> result = new ArrayList<>();
+        for (String line : last.split("\n")) {
+            int candidate = line.indexOf("FD candidate: ");
+            int violated = line.indexOf("FD violated: ");
+            int at = candidate >= 0 ? candidate : violated;
+            if (at >= 0) result.add(line.substring(at).trim());
+        }
+        return result;
+    }
+
+    private static String fdOutputAfterReporting(
+            MasterNode.PartitionSummaryServiceImpl svc,
+            MasterMessagesProto.AggregatedUccPartitionData... reports) {
         PrintStream realOut = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
         try {
@@ -202,15 +224,6 @@ public class MasterAggregationTest {
             System.setOut(realOut);
         }
 
-        String out = captured.toString(StandardCharsets.UTF_8);
-        String last = out.substring(out.lastIndexOf("==== current FDs"));
-        List<String> result = new ArrayList<>();
-        for (String line : last.split("\n")) {
-            int candidate = line.indexOf("FD candidate: ");
-            int violated = line.indexOf("FD violated: ");
-            int at = candidate >= 0 ? candidate : violated;
-            if (at >= 0) result.add(line.substring(at).trim());
-        }
-        return result;
+        return captured.toString(StandardCharsets.UTF_8);
     }
 }

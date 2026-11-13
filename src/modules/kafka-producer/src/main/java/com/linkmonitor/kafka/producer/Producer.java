@@ -221,13 +221,6 @@ public class Producer {
                 admin.createTopics(toCreate).all().get();
                 toCreate.forEach(t -> System.out.printf("Created topic '%s'%n", t.name()));
             }
-            int fdPartitions = admin.describeTopics(List.of(TOPIC_FD)).all().get()
-                    .get(TOPIC_FD).partitions().size();
-            if (fdPartitions != NUM_PARTITIONS) {
-                throw new IllegalStateException("Topic '" + TOPIC_FD + "' has " + fdPartitions
-                        + " partitions; FD aggregation expects " + NUM_PARTITIONS
-                        + ". Recreate the topic or update NUM_PARTITIONS.");
-            }
             Arrays.stream(TOPICS)
                     .filter(existing::contains)
                     .forEach(t -> System.out.printf("Topic '%s' already exists%n", t));
