@@ -21,9 +21,16 @@
         <maven-jar-plugin.version>3.4.1</maven-jar-plugin.version>
         <protobuf-maven-plugin.version>0.6.1</protobuf-maven-plugin.version>
         <build-helper-maven-plugin.version>3.6.1</build-helper-maven-plugin.version>
+        <maven-shade-plugin.version>3.5.3</maven-shade-plugin.version>
+        <jcommander.version>3.0</jcommander.version>
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>org.jcommander</groupId>
+            <artifactId>jcommander</artifactId>
+            <version>${jcommander.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
@@ -72,6 +79,8 @@
     </dependencies>
 
     <build>
+        <!-- Run with: java -jar target/producer.jar -->
+        <finalName>producer</finalName>
         <extensions>
             <extension>
                 <groupId>kr.motd.maven</groupId>
@@ -142,6 +151,31 @@
                         </manifest>
                     </archive>
                 </configuration>
+            </plugin>
+
+            <!-- Bundles the dependencies so the jar runs on its own. The services
+                 transformer keeps gRPC's META-INF/services entries intact. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>${maven-shade-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>com.linkmonitor.kafka.producer.Producer</mainClass>
+                                </transformer>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

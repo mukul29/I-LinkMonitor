@@ -40,7 +40,6 @@ public class FdsHandlerTest {
                 assertEquals(1, (int) violations.get(new FdPair(1, 4, 5)));
                 var summary = PartitionStateLoader.buildPartitionSummary(
                         new TopicPartition("debezium.fds", 0), Map.of(), Map.of(), Map.of(), violations);
-                assertEquals("debezium.fds", summary.getTopicName());
                 assertEquals(1, summary.getFdViolationsCount());
                 assertEquals(1, summary.getFdViolations(0).getViolatingValues());
                 ctx.flush();

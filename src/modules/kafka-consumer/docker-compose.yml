@@ -8,10 +8,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: link-monitor-consumer # comment this when using --scale consumer=N
+    # App settings; run the image with --help to list them all.
+    command: ["--bootstrapServers", "kafka:29092", "--stateDir", "/data/state", "--masterHost", "host.docker.internal"]
     environment:
-      BOOTSTRAP_SERVERS: kafka:29092
-      GROUP_ID: link-monitor-group
-      STATE_DIR: /data/state
       JAVA_TOOL_OPTIONS: "-XX:StartFlightRecording=duration=60s,filename=/data/state/profile.jfr,settings=profile"
     volumes:
       - consumer-state:/data/state

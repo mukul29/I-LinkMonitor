@@ -6,8 +6,6 @@ import io.grpc.ServerBuilder;
 import java.io.IOException;
 
 public class MasterNode {
-    private static final int DEFAULT_PORT = 50051;
-
     private final Server server;
 
     public MasterNode(int port) {
@@ -37,8 +35,8 @@ public class MasterNode {
     }
 
     public static void main(String[] args) throws IOException, InterruptedException {
-        int port = Integer.parseInt(System.getenv().getOrDefault("MASTER_PORT", String.valueOf(DEFAULT_PORT)));
-        final MasterNode master = new MasterNode(port);
+        MasterCommand command = MasterCommand.parse(args);
+        final MasterNode master = new MasterNode(command.port);
         master.start();
         master.blockUntilShutdown();
     }

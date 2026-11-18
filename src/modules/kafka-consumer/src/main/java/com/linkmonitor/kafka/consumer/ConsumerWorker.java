@@ -54,7 +54,8 @@ public final class ConsumerWorker implements Runnable {
     private final PartitionSummaryClient summaryClient;
 
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
-                          String stateDir, List<String> topics) {
+                          String stateDir, List<String> topics,
+                          String masterHost, int masterPort) {
         this.workerId = workerId;
         this.stateDir = stateDir;
         this.topics = topics;
@@ -75,8 +76,6 @@ public final class ConsumerWorker implements Runnable {
 
         this.consumer = new KafkaConsumer<>(props);
         // TODO: better to move everything to docker and have its own internal network handle everything
-        String masterHost = System.getenv().getOrDefault("MASTER_GRPC_HOST", "host.docker.internal");
-        int masterPort = Integer.parseInt(System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051"));
         this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
 
     }

@@ -38,19 +38,7 @@ import java.util.Random;
  */
 public class WorkloadGenerator {
 
-    // ---------------------------------------------------------------------------
-    // CONFIG — override with -D<name>=<value>
-    // ---------------------------------------------------------------------------
-    private static final String INPUT_DIR  = System.getProperty("inputDir", "../../../data/TPCH");
-    /** Defaults to a sibling of the input named "<input>-workload". */
-    private static final String OUTPUT_DIR = System.getProperty("outputDir", "");
-
-    /** Fraction of inserted rows that get a matching delete later in the stream. */
-    private static final double DELETE_RATE = Double.parseDouble(System.getProperty("deleteRate", "0.1"));
-    /** Upper bound on the insert -> delete distance, in rows. */
-    private static final int    MAX_GAP     = Integer.parseInt(System.getProperty("maxGap", "500000"));
-    private static final long   SEED        = Long.parseLong(System.getProperty("seed", "42"));
-    // ---------------------------------------------------------------------------
+    // Settings come from the command line; see WorkloadCommand.
 
     static final String OP_COLUMN = "op";
     static final String OP_INSERT = "i";
@@ -86,16 +74,17 @@ public class WorkloadGenerator {
      * Rewrites one CSV as an operation log.
      *
      * <p>Single streaming pass, with deletes held in a bounded buffer keyed by the
-     * input line they are due after — at most {@code DELETE_RATE * MAX_GAP} rows are
+     * input line they are due after — at most {@code deleteRate * maxGap} rows are
      * pending at any moment.
      */
-    private static FileStats generate(Path in, Path out, int fileIndex) throws IOException {
+    private static FileStats generate(Path in, Path out, int fileIndex, WorkloadCommand command)
+            throws IOException {
         // A record count is needed up front to clamp gaps against the rows remaining.
         // Parsing (rather than counting newlines) keeps this correct for quoted
         // fields that span lines; the extra pass is cheap next to writing the output.
         long rowCount = countRecords(in);
 
-        Random rng = new Random(SEED + fileIndex);
+        Random rng = new Random(command.seed + fileIndex);
         Map<Long, List<String[]>> pending = new HashMap<>();
         long inserts = 0, deletes = 0;
         int widestGap = 0;
@@ -128,8 +117,8 @@ public class WorkloadGenerator {
 
                 // Schedule this row's delete somewhere in the rows still to come.
                 long room = rowCount - lineNo;
-                if (room > 0 && rng.nextDouble() < DELETE_RATE) {
-                    int gap = 1 + rng.nextInt((int) Math.min(MAX_GAP, room));
+                if (room > 0 && rng.nextDouble() < command.deleteRate) {
+                    int gap = 1 + rng.nextInt((int) Math.min(command.maxGap, room));
                     widestGap = Math.max(widestGap, gap);
                     pending.computeIfAbsent(lineNo + gap, k -> new ArrayList<>()).add(values);
                 }
@@ -171,15 +160,16 @@ public class WorkloadGenerator {
     // Main
     // ---------------------------------------------------------------------------
     public static void main(String[] args) throws Exception {
-        Path input = Paths.get(INPUT_DIR).toAbsolutePath().normalize();
+        WorkloadCommand command = WorkloadCommand.parse(args);
+        Path input = Paths.get(command.inputDir).toAbsolutePath().normalize();
         if (!Files.isDirectory(input)) {
             System.out.printf("Input directory not found: %s%n", input);
             return;
         }
 
-        Path output = OUTPUT_DIR.isEmpty()
+        Path output = command.outputDir.isEmpty()
                 ? input.resolveSibling(input.getFileName() + "-workload")
-                : Paths.get(OUTPUT_DIR).toAbsolutePath().normalize();
+                : Paths.get(command.outputDir).toAbsolutePath().normalize();
 
         if (output.equals(input)) {
             System.out.println("Output directory must differ from the input directory.");
@@ -202,7 +192,8 @@ public class WorkloadGenerator {
 
         Files.createDirectories(output);
         System.out.printf("%n%s -> %s%n", input, output);
-        System.out.printf("deleteRate=%.3f  maxGap=%d rows  seed=%d%n%n", DELETE_RATE, MAX_GAP, SEED);
+        System.out.printf("deleteRate=%.3f  maxGap=%d rows  seed=%d%n%n",
+                command.deleteRate, command.maxGap, command.seed);
 
         long totalRows = 0, totalInserts = 0, totalDeletes = 0;
         long start = System.nanoTime();
@@ -212,7 +203,7 @@ public class WorkloadGenerator {
             Path out = output.resolve(input.relativize(in));
             Files.createDirectories(out.getParent());
 
-            FileStats stats = generate(in, out, fileIndex);
+            FileStats stats = generate(in, out, fileIndex, command);
             totalRows    += stats.rows();
             totalInserts += stats.inserts();
             totalDeletes += stats.deletes();

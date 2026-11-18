@@ -12,12 +12,9 @@ RUN mvn clean package -q -DskipTests
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
-COPY --from=build /build/target/kafka-consumer-1.0-SNAPSHOT.jar app.jar
-
-ENV BOOTSTRAP_SERVERS=kafka:29092
-ENV GROUP_ID=link-monitor-group
-ENV STATE_DIR=/data/state
+COPY --from=build /build/target/consumer.jar app.jar
 
 VOLUME /data/state
 
+# Settings are command-line arguments (see ConsumerCommand); docker-compose.yml passes them.
 ENTRYPOINT ["java", "-jar", "app.jar"]

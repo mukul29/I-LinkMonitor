@@ -20,37 +20,11 @@ import java.util.concurrent.ExecutionException;
 
 public class Producer {
 
-    // ---------------------------------------------------------------------------
-    // CONFIG
-    // ---------------------------------------------------------------------------
-    private static final String BOOTSTRAP_SERVERS = "localhost:9092";
-
+    // Settings come from the command line; see ProducerCommand. The topic names are a
+    // contract with the consumer, so they stay fixed here.
     private static final String TOPIC_UCC_IND = "debezium.ucc_ind";
-    // TODO: FD publishing has a different message shape; skipped for now.
     private static final String TOPIC_FD = "debezium.fds";
     private static final String[] TOPICS = {TOPIC_UCC_IND, TOPIC_FD};
-    private static final int NUM_PARTITIONS = 6;
-
-    // A generated workload (op column + rows), not a raw dataset — see the
-    // workload-generator module. Override via -DdataDir=<path>.
-    private static final String DATA_DIR =
-            System.getProperty("dataDir", "../../../data/TPCH-workload");
-
-    // Master node that resolves file/column ids back to names — override with
-    // -DmasterHost/-DmasterPort or MASTER_GRPC_HOST/MASTER_GRPC_PORT.
-    private static final String MASTER_HOST = System.getProperty("masterHost",
-            System.getenv().getOrDefault("MASTER_GRPC_HOST", "localhost"));
-    private static final int MASTER_PORT = Integer.parseInt(System.getProperty("masterPort",
-            System.getenv().getOrDefault("MASTER_GRPC_PORT", "50051")));
-
-    // Batching is a pure transport concern: signed deltas are additive, so the
-    // consumer reaches the same state under any batch size. Larger batches only
-    // absorb more insert/delete pairs before they reach Kafka — sweep it with
-    // -DbatchSize to trade message volume against latency and memory.
-    private static final int BATCH_SIZE =
-            Integer.parseInt(System.getProperty("batchSize", "1000"));
-
-    // ---------------------------------------------------------------------------
 
     // ---------------------------------------------------------------------------
     // Data types
@@ -72,7 +46,7 @@ public class Producer {
 
         // value -> (column_id -> signed count). An insert and its delete landing in
         // the same batch cancel here and never reach Kafka at all — how often that
-        // happens is a function of BATCH_SIZE, which is exactly what it measures.
+        // happens is a function of the batch size, which is exactly what it measures.
         Map<String, Map<Integer, Integer>> deltas = new LinkedHashMap<>();
         int inserts = 0, deletes = 0;
         for (CsvRow r : batch) {
@@ -172,11 +146,11 @@ public class Producer {
     // ---------------------------------------------------------------------------
 
     /** Snapshots every open stream's file name and CSV headers for the master node. */
-    private static MasterCatalogProto.CatalogSnapshot buildCatalog(List<TableStream> streams) {
+    private static MasterCatalogProto.CatalogSnapshot buildCatalog(List<TableStream> streams, int partitions) {
         MasterCatalogProto.CatalogSnapshot.Builder snapshot =
                 MasterCatalogProto.CatalogSnapshot.newBuilder()
                         .setProducerId(producerId())
-                        .setFdPartitionCount(NUM_PARTITIONS);
+                        .setFdPartitionCount(partitions);
 
         for (TableStream s : streams) {
             MasterCatalogProto.FileMetadata.Builder file = MasterCatalogProto.FileMetadata.newBuilder()
@@ -206,15 +180,15 @@ public class Producer {
     // ---------------------------------------------------------------------------
     // Topic creation
     // ---------------------------------------------------------------------------
-    private static void ensureTopics() throws Exception {
+    private static void ensureTopics(String bootstrapServers, int partitions) throws Exception {
         Properties props = new Properties();
-        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP_SERVERS);
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
 
         try (AdminClient admin = AdminClient.create(props)) {
             Set<String> existing = admin.listTopics().names().get();
             List<NewTopic> toCreate = Arrays.stream(TOPICS)
                     .filter(t -> !existing.contains(t))
-                    .map(t -> new NewTopic(t, NUM_PARTITIONS, (short) 1))
+                    .map(t -> new NewTopic(t, partitions, (short) 1))
                     .toList();
 
             if (!toCreate.isEmpty()) {
@@ -233,9 +207,10 @@ public class Producer {
     // Main
     // ---------------------------------------------------------------------------
     public static void main(String[] args) throws Exception {
-        ensureTopics();
+        ProducerCommand command = ProducerCommand.parse(args);
+        ensureTopics(command.bootstrapServers, command.partitions);
 
-        Path dataDir = Paths.get(DATA_DIR);
+        Path dataDir = Paths.get(command.dataDir);
         if (!Files.isDirectory(dataDir)) {
             System.out.printf("Data directory not found: %s%n", dataDir.toAbsolutePath());
             return;
@@ -256,21 +231,21 @@ public class Producer {
         }
 
         Properties props = new Properties();
-        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP_SERVERS);
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, command.bootstrapServers);
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,   StringSerializer.class.getName());
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
 
         List<TableStream> streams = new ArrayList<>();
         for (int fileId = 0; fileId < csvFiles.size(); fileId++) {
-            streams.add(new TableStream(csvFiles.get(fileId), fileId, BATCH_SIZE));
+            streams.add(new TableStream(csvFiles.get(fileId), fileId, command.batchSize));
         }
 
         // The master builds its candidate dependencies from the catalog, so it must have
         // it before any deltas go out.
-        CatalogClient catalogClient = new CatalogClient(MASTER_HOST, MASTER_PORT);
+        CatalogClient catalogClient = new CatalogClient(command.masterHost, command.masterPort);
         boolean registered;
         try {
-            registered = catalogClient.register(buildCatalog(streams));
+            registered = catalogClient.register(buildCatalog(streams, command.partitions));
         } finally {
             catalogClient.closeQuietly();
         }
@@ -283,7 +258,7 @@ public class Producer {
         }
 
         System.out.printf("%nInterleaving %d table(s) -> %s (batchSize=%d)%n%n",
-                streams.size(), TOPIC_UCC_IND, BATCH_SIZE);
+                streams.size(), TOPIC_UCC_IND, command.batchSize);
 
         long inserts = 0, deletes = 0, sent = 0, suppressed = 0;
         long start = System.nanoTime();
@@ -317,7 +292,7 @@ public class Producer {
         double seconds = (System.nanoTime() - start) / 1e9;
         long ops = inserts + deletes;
         System.out.printf("%n=== replay summary ===%n");
-        System.out.printf("  batch size     : %,d%n", BATCH_SIZE);
+        System.out.printf("  batch size     : %,d%n", command.batchSize);
         System.out.printf("  operations     : %,d  (%,d inserts | %,d deletes)%n", ops, inserts, deletes);
         System.out.printf("  delta messages : %,d%n", sent);
         System.out.printf("  cancelled      : %,d values netted to zero within a batch%n", suppressed);

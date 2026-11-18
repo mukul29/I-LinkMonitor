@@ -26,9 +26,15 @@
         <build-helper-maven-plugin.version>3.6.1</build-helper-maven-plugin.version>
         <lombok.version>1.18.48</lombok.version>
         <fastutil.version>8.5.18</fastutil.version>
+        <jcommander.version>3.0</jcommander.version>
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>org.jcommander</groupId>
+            <artifactId>jcommander</artifactId>
+            <version>${jcommander.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
@@ -94,6 +100,8 @@
     </dependencies>
 
     <build>
+        <!-- Run with: java -jar target/consumer.jar -->
+        <finalName>consumer</finalName>
         <extensions>
             <extension>
                 <groupId>kr.motd.maven</groupId>
