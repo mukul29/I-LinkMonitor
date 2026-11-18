@@ -1,6 +1,7 @@
 package com.linkmonitor.master;
 
 import com.google.protobuf.Empty;
+import com.linkmonitor.master.MasterMessagesProto.DependencyKind;
 import io.grpc.stub.StreamObserver;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 
@@ -53,12 +54,13 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
     /**
      * Called when the producer registers the catalog, before it sends any data. Assumes a
      * fresh start, where no partition has reported data yet: with no data, nothing has been
-     * violated, so every candidate starts out valid.
+     * violated, so every candidate starts out valid. Only the dependency types the run
+     * profiles are seeded.
      */
     private synchronized void initializeFromCatalog() {
-        fdRefs.addAll(getFdRefCandidates());
-        indRefs.addAll(getIndRefCandidates());
-        uccRefs.addAll(getUccRefCandidates());
+        if (catalog.profiles(DependencyKind.FD)) fdRefs.addAll(getFdRefCandidates());
+        if (catalog.profiles(DependencyKind.IND)) indRefs.addAll(getIndRefCandidates());
+        if (catalog.profiles(DependencyKind.UCC)) uccRefs.addAll(getUccRefCandidates());
         version++;
         System.out.println("[master] assuming valid: " + fdRefs.size() + " FD, "
                 + indRefs.size() + " IND, " + uccRefs.size() + " UCC");
@@ -83,9 +85,9 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
                 .setVersion(version)
                 .setCatalog(catalog.toSnapshot())
                 .setCandidates(MasterMessagesProto.CandidateCounts.newBuilder()
-                        .setFds(getFdRefCandidates().size())
-                        .setInds(getIndRefCandidates().size())
-                        .setUccs(getUccRefCandidates().size()));
+                        .setFds(catalog.profiles(DependencyKind.FD) ? getFdRefCandidates().size() : 0)
+                        .setInds(catalog.profiles(DependencyKind.IND) ? getIndRefCandidates().size() : 0)
+                        .setUccs(catalog.profiles(DependencyKind.UCC) ? getUccRefCandidates().size() : 0));
 
         fdRefs.stream().sorted().forEach(ref -> builder.addFds(MasterMessagesProto.FdDependency.newBuilder()
                 .setFileId(ref.fileId())
@@ -127,10 +129,15 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         }
     
         System.out.println("[master] received summary for partition " + partitionId);
-        HashSet<FdRef> changedFdViolations = updateFdRefViolations(partitionId, request);
-        HashSet<ColumnRef> changedDistinct = updateDistinct(partitionId, request);
-        HashSet<SharedPairRef> changedShared = updateShared(partitionId, request);
-        HashSet<ColumnRef> changedUccViolations = updateUccRefViolations(partitionId, request);
+        // Counts for a type the run doesn't profile are ignored: that type was never seeded,
+        // so rechecking it would report dependencies nobody asked for.
+        boolean fd = catalog.profiles(DependencyKind.FD);
+        boolean ind = catalog.profiles(DependencyKind.IND);
+        boolean ucc = catalog.profiles(DependencyKind.UCC);
+        HashSet<FdRef> changedFdViolations = fd ? updateFdRefViolations(partitionId, request) : new HashSet<>();
+        HashSet<ColumnRef> changedDistinct = ind ? updateDistinct(partitionId, request) : new HashSet<>();
+        HashSet<SharedPairRef> changedShared = ind ? updateShared(partitionId, request) : new HashSet<>();
+        HashSet<ColumnRef> changedUccViolations = ucc ? updateUccRefViolations(partitionId, request) : new HashSet<>();
 
         // Rechecked only once every total is updated: an IND verdict reads both distinct and
         // shared, and one report can change both.

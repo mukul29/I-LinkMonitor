@@ -12,10 +12,22 @@ export interface FileMetadata {
   columns: ColumnMetadata[]
 }
 
+export type DependencyKind = 'UCC' | 'IND' | 'FD'
+
+export const ALL_DEPENDENCY_KINDS: DependencyKind[] = ['UCC', 'IND', 'FD']
+
 export interface CatalogSnapshot {
   producerId: string
   files: FileMetadata[]
   fdPartitionCount: number
+  /** The dependency types this run discovers; empty means all of them. */
+  dependencies: DependencyKind[]
+}
+
+/** The dependency types a run profiles, as chosen by the producer's --dependencies. */
+export function profiledKinds(catalog: CatalogSnapshot | null): Set<DependencyKind> {
+  const listed = catalog?.dependencies ?? []
+  return new Set(listed.length > 0 ? listed : ALL_DEPENDENCY_KINDS)
 }
 
 export interface FdDependency {

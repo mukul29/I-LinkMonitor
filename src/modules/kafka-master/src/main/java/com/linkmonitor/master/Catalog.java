@@ -5,7 +5,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 
@@ -18,6 +20,8 @@ public class Catalog {
 
     private final Map<Integer, FileEntry> files = new ConcurrentHashMap<>();
     private final List<Runnable> registeredListeners = new CopyOnWriteArrayList<>();
+    // Empty until the producer registers.
+    private volatile Set<MasterMessagesProto.DependencyKind> dependencies = Set.of();
 
     /**
      * Runs {@code listener} after every registration. Listeners run on the registering thread
@@ -36,12 +40,39 @@ public class Catalog {
             }
             files.put(file.getFileId(), new FileEntry(file.getFileName(), columnNames));
         }
+        dependencies = profiledIn(snapshot);
         registeredListeners.forEach(Runnable::run);
+    }
+
+    /** The dependency types a snapshot asks for; none listed means all of them. */
+    private static Set<MasterMessagesProto.DependencyKind> profiledIn(MasterMessagesProto.CatalogSnapshot snapshot) {
+        Set<MasterMessagesProto.DependencyKind> requested = EnumSet.noneOf(MasterMessagesProto.DependencyKind.class);
+        for (MasterMessagesProto.DependencyKind kind : snapshot.getDependenciesList()) {
+            if (ALL_DEPENDENCIES.contains(kind)) {
+                requested.add(kind);
+            }
+        }
+        return requested.isEmpty() ? ALL_DEPENDENCIES : Collections.unmodifiableSet(requested);
+    }
+
+    private static final Set<MasterMessagesProto.DependencyKind> ALL_DEPENDENCIES = Collections.unmodifiableSet(
+            EnumSet.of(MasterMessagesProto.DependencyKind.UCC,
+                    MasterMessagesProto.DependencyKind.IND,
+                    MasterMessagesProto.DependencyKind.FD));
+
+    /** Whether this run discovers {@code kind}; false until the producer registers. */
+    boolean profiles(MasterMessagesProto.DependencyKind kind) {
+        return dependencies.contains(kind);
+    }
+
+    Set<MasterMessagesProto.DependencyKind> dependencies() {
+        return dependencies;
     }
 
     MasterMessagesProto.CatalogSnapshot toSnapshot() {
         MasterMessagesProto.CatalogSnapshot.Builder builder = MasterMessagesProto.CatalogSnapshot.newBuilder();
         builder.setProducerId("");
+        builder.addAllDependencies(dependencies);
         for (Map.Entry<Integer, FileEntry> e : files.entrySet()) {
             MasterMessagesProto.FileMetadata.Builder fb = MasterMessagesProto.FileMetadata.newBuilder()
                     .setFileId(e.getKey())

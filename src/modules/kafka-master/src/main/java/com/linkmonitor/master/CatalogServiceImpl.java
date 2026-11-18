@@ -18,7 +18,7 @@ public class CatalogServiceImpl extends CatalogServiceGrpc.CatalogServiceImplBas
 
         catalog.register(request);
         System.out.println("[master] catalog registered by " + request.getProducerId()
-                + " — " + request.getFilesCount() + " file(s)");
+                + " — " + request.getFilesCount() + " file(s), profiling " + catalog.dependencies());
         for (MasterMessagesProto.FileMetadata file : request.getFilesList()) {
             System.out.println("  file=" + file.getFileId() + " -> " + file.getFileName()
                     + " (" + file.getColumnsCount() + " columns)");

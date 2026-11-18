@@ -1,7 +1,11 @@
 package com.linkmonitor.kafka.consumer;
 
+import com.linkmonitor.kafka.consumer.MasterCatalogProto.DependencyKind;
+import com.linkmonitor.kafka.consumer.handler.common.HandlerFactory;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 public class Consumer {
 
@@ -9,19 +13,24 @@ public class Consumer {
     // contract with the producer, so they stay fixed here.
     private static final List<String> TOPICS = List.of("debezium.ucc_ind", "debezium.fds");
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws InterruptedException {
         ConsumerCommand command = ConsumerCommand.parse(args);
         int numThreads = command.threads;
 
-        System.out.printf("Starting %d consumer worker(s) (group=%s, stateDir=%s, master=%s:%d)%n",
-                numThreads, command.groupId, command.stateDir, command.masterHost, command.masterPort);
+        // The producer chooses which dependency types the run profiles and registers that
+        // with the catalog; only the handlers those types need are built.
+        Set<DependencyKind> profiled = CatalogClient.awaitProfiledDependencies(command.masterHost, command.masterPort);
+        HandlerFactory handlers = new HandlerFactory(profiled);
+
+        System.out.printf("Starting %d consumer worker(s) for %s (group=%s, stateDir=%s, master=%s:%d)%n",
+                numThreads, profiled, command.groupId, command.stateDir, command.masterHost, command.masterPort);
 
         List<ConsumerWorker> workers = new ArrayList<>(numThreads);
         List<Thread> threads = new ArrayList<>(numThreads);
 
         for (int i = 0; i < numThreads; i++) {
             ConsumerWorker worker = new ConsumerWorker(i, command.bootstrapServers, command.groupId,
-                    command.stateDir, TOPICS, command.masterHost, command.masterPort);
+                    command.stateDir, TOPICS, command.masterHost, command.masterPort, handlers);
             workers.add(worker);
             threads.add(new Thread(worker, "consumer-worker-" + i));
         }

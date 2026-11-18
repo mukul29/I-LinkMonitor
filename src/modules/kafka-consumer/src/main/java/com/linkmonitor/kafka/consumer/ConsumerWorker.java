@@ -52,11 +52,13 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, Map<FdPair, Integer>> fdViolationMaps = new HashMap<>();
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
+    private final HandlerFactory handlers;
 
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
                           String stateDir, List<String> topics,
-                          String masterHost, int masterPort) {
+                          String masterHost, int masterPort, HandlerFactory handlers) {
         this.workerId = workerId;
+        this.handlers = handlers;
         this.stateDir = stateDir;
         this.topics = topics;
 
@@ -158,7 +160,7 @@ public final class ConsumerWorker implements Runnable {
                             distinctMaps.get(tp), intersectionMaps.get(tp),
                             fdViolationMaps.get(tp))) {
                         for (ConsumerRecord<String, byte[]> record : partRecords) {
-                            TopicHandler<?> handler = HandlerFactory.getHandler(record.topic());
+                            TopicHandler<?> handler = handlers.getHandler(record.topic());
                             if (handler != null) {
                                 handler.dispatch(record, ctx);
                             }

@@ -4,12 +4,20 @@ import com.beust.jcommander.JCommander;
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParameterException;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Every setting of the producer. Run with {@code --help} to list them. */
 public class ProducerCommand {
 
     @Parameter(names = "--dataDir",
             description = "Workload directory to replay: CSVs with an op column, as made by workload-generator")
     String dataDir = "../../../data/TPCH-workload";
+
+    @Parameter(names = "--dependencies",
+            description = "Dependency types to discover, comma-separated. UCC and IND share the "
+                    + "debezium.ucc_ind messages; FD alone uses debezium.fds, so an FD-only run sends no UCC/IND data")
+    List<DependencyKind> dependencies = new ArrayList<>(List.of(DependencyKind.values()));
 
     @Parameter(names = "--batchSize",
             description = "Rows per batch. Deltas are additive, so every batch size reaches the same consumer "
@@ -42,6 +50,9 @@ public class ProducerCommand {
                 .build();
         try {
             jCommander.parse(args);
+            if (command.dependencies.isEmpty()) {
+                throw new ParameterException("--dependencies needs at least one of UCC, IND, FD");
+            }
         } catch (ParameterException e) {
             System.out.println("Could not parse args: " + e.getMessage());
             jCommander.usage();

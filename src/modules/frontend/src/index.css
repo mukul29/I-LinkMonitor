@@ -94,6 +94,16 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 
+.stat.not-profiled {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
+.tabs button.not-profiled {
+  font-weight: 400;
+  opacity: 0.6;
+}
+
 .tabs {
   display: flex;
   gap: 4px;

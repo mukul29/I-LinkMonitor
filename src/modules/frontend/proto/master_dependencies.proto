@@ -16,10 +16,20 @@ message FileMetadata {
   repeated ColumnMetadata columns = 3;
 }
 
+// Dependency types a run discovers.
+enum DependencyKind {
+  DEPENDENCY_KIND_UNSPECIFIED = 0;
+  UCC = 1;
+  IND = 2;
+  FD = 3;
+}
+
 message CatalogSnapshot {
   string producer_id = 1;
   repeated FileMetadata files = 2;
   int32 fd_partition_count = 3;
+  // Which dependency types this run discovers; empty means all of them.
+  repeated DependencyKind dependencies = 4;
 }
 
 message FdDependency {

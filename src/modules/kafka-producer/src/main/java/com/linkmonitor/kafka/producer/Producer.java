@@ -36,43 +36,52 @@ public class Producer {
     record BatchStats(int inserts, int deletes, int sent, int suppressed) {}
 
     // ---------------------------------------------------------------------------
-    // Batch flush — aggregate (value, column) signed deltas over the batch's
-    // operations, emit one InvertedIndexDelta per distinct value to TOPIC_UCC_IND.
+    // Batch flush — sends the batch to the topics the selected dependencies need:
+    // one InvertedIndexDelta per distinct value to TOPIC_UCC_IND (UCC, IND), and
+    // one FdRecord per row and left-hand column to TOPIC_FD (FD).
     // ---------------------------------------------------------------------------
     private static BatchStats flushBatch(
             KafkaProducer<String, byte[]> producer,
             TableStream s,
-            List<CsvRow> batch) throws Exception {
+            List<CsvRow> batch,
+            boolean sendUccInd,
+            boolean sendFd) throws Exception {
 
-        // value -> (column_id -> signed count). An insert and its delete landing in
-        // the same batch cancel here and never reach Kafka at all — how often that
-        // happens is a function of the batch size, which is exactly what it measures.
-        Map<String, Map<Integer, Integer>> deltas = new LinkedHashMap<>();
         int inserts = 0, deletes = 0;
         for (CsvRow r : batch) {
             if (r.sign() > 0) inserts++; else deletes++;
-            contribute(deltas, r, s.columnIds, r.sign());
         }
 
         int sent = 0, suppressed = 0;
-        for (Map.Entry<String, Map<Integer, Integer>> e : deltas.entrySet()) {
-            Map<Integer, Integer> nonZero = new LinkedHashMap<>();
-            for (Map.Entry<Integer, Integer> c : e.getValue().entrySet()) {
-                if (c.getValue() != 0) nonZero.put(c.getKey(), c.getValue());
+        if (sendUccInd) {
+            // value -> (column_id -> signed count). An insert and its delete landing in
+            // the same batch cancel here and never reach Kafka at all — how often that
+            // happens is a function of the batch size, which is exactly what it measures.
+            Map<String, Map<Integer, Integer>> deltas = new LinkedHashMap<>();
+            for (CsvRow r : batch) {
+                contribute(deltas, r, s.columnIds, r.sign());
             }
-            if (nonZero.isEmpty()) { suppressed++; continue; }
 
-            LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
-                    .setValue(e.getKey())
-                    .setFileId(s.fileId)
-                    .putAllColumnDeltas(nonZero)
-                    .build();
-            producer.send(new ProducerRecord<>(TOPIC_UCC_IND, e.getKey(), msg.toByteArray()));
-            sent++;
+            for (Map.Entry<String, Map<Integer, Integer>> e : deltas.entrySet()) {
+                Map<Integer, Integer> nonZero = new LinkedHashMap<>();
+                for (Map.Entry<Integer, Integer> c : e.getValue().entrySet()) {
+                    if (c.getValue() != 0) nonZero.put(c.getKey(), c.getValue());
+                }
+                if (nonZero.isEmpty()) { suppressed++; continue; }
+
+                LinkEventProto.InvertedIndexDelta msg = LinkEventProto.InvertedIndexDelta.newBuilder()
+                        .setValue(e.getKey())
+                        .setFileId(s.fileId)
+                        .putAllColumnDeltas(nonZero)
+                        .build();
+                producer.send(new ProducerRecord<>(TOPIC_UCC_IND, e.getKey(), msg.toByteArray()));
+                sent++;
+            }
         }
 
-        // DONE: emit row-oriented events to TOPIC_FD here once the FD payload shape is finalized.
-        for (CsvRow r : batch) sent += emitFdEvents(producer, s, r, (r.sign < 0));
+        if (sendFd) {
+            for (CsvRow r : batch) sent += emitFdEvents(producer, s, r, (r.sign < 0));
+        }
 
         producer.flush();
         System.out.printf("  [%10s] batch %4d: %d ops (%d i | %d d) -> %d delta msgs (%d cancelled)%n",
@@ -146,11 +155,13 @@ public class Producer {
     // ---------------------------------------------------------------------------
 
     /** Snapshots every open stream's file name and CSV headers for the master node. */
-    private static MasterCatalogProto.CatalogSnapshot buildCatalog(List<TableStream> streams, int partitions) {
+    private static MasterCatalogProto.CatalogSnapshot buildCatalog(
+            List<TableStream> streams, int partitions, Set<DependencyKind> dependencies) {
         MasterCatalogProto.CatalogSnapshot.Builder snapshot =
                 MasterCatalogProto.CatalogSnapshot.newBuilder()
                         .setProducerId(producerId())
                         .setFdPartitionCount(partitions);
+        dependencies.forEach(d -> snapshot.addDependencies(d.toProto()));
 
         for (TableStream s : streams) {
             MasterCatalogProto.FileMetadata.Builder file = MasterCatalogProto.FileMetadata.newBuilder()
@@ -208,6 +219,9 @@ public class Producer {
     // ---------------------------------------------------------------------------
     public static void main(String[] args) throws Exception {
         ProducerCommand command = ProducerCommand.parse(args);
+        Set<DependencyKind> dependencies = EnumSet.copyOf(command.dependencies);
+        boolean sendUccInd = dependencies.contains(DependencyKind.UCC) || dependencies.contains(DependencyKind.IND);
+        boolean sendFd = dependencies.contains(DependencyKind.FD);
         ensureTopics(command.bootstrapServers, command.partitions);
 
         Path dataDir = Paths.get(command.dataDir);
@@ -245,7 +259,7 @@ public class Producer {
         CatalogClient catalogClient = new CatalogClient(command.masterHost, command.masterPort);
         boolean registered;
         try {
-            registered = catalogClient.register(buildCatalog(streams, command.partitions));
+            registered = catalogClient.register(buildCatalog(streams, command.partitions, dependencies));
         } finally {
             catalogClient.closeQuietly();
         }
@@ -257,8 +271,11 @@ public class Producer {
             return;
         }
 
-        System.out.printf("%nInterleaving %d table(s) -> %s (batchSize=%d)%n%n",
-                streams.size(), TOPIC_UCC_IND, command.batchSize);
+        List<String> topics = new ArrayList<>();
+        if (sendUccInd) topics.add(TOPIC_UCC_IND);
+        if (sendFd) topics.add(TOPIC_FD);
+        System.out.printf("%nInterleaving %d table(s) for %s -> %s (batchSize=%d)%n%n",
+                streams.size(), dependencies, String.join(", ", topics), command.batchSize);
 
         long inserts = 0, deletes = 0, sent = 0, suppressed = 0;
         long start = System.nanoTime();
@@ -271,7 +288,7 @@ public class Producer {
                     List<CsvRow> batch = s.nextBatch();
                     if (!batch.isEmpty()) {
                         s.batchNum++;
-                        BatchStats stats = flushBatch(producer, s, batch);
+                        BatchStats stats = flushBatch(producer, s, batch, sendUccInd, sendFd);
                         inserts    += stats.inserts();
                         deletes    += stats.deletes();
                         sent       += stats.sent();

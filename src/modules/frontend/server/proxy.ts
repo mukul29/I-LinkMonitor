@@ -10,6 +10,7 @@ const DEADLINE_MS = 2000;
 
 const definition = protoLoader.loadSync(join(import.meta.dir, "../proto/master_dependencies.proto"), {
   longs: Number,
+  enums: String,
   // Zero-valued fields must stay in the JSON: file 0 and column 0 are real ids.
   defaults: true,
   arrays: true,

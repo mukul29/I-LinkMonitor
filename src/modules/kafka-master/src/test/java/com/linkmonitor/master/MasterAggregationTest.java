@@ -7,6 +7,7 @@ import com.linkmonitor.master.MasterMessagesProto.AttrIntersection;
 import com.linkmonitor.master.MasterMessagesProto.CatalogSnapshot;
 import com.linkmonitor.master.MasterMessagesProto.ColumnMetadata;
 import com.linkmonitor.master.MasterMessagesProto.ColumnViolation;
+import com.linkmonitor.master.MasterMessagesProto.DependencyKind;
 import com.linkmonitor.master.MasterMessagesProto.DependencySnapshot;
 import com.linkmonitor.master.MasterMessagesProto.FdViolation;
 import com.linkmonitor.master.MasterMessagesProto.FileMetadata;
@@ -44,17 +45,21 @@ public class MasterAggregationTest {
     private static final FdRef A_TO_B = new FdRef(FILE, A_COL, B_COL);
     private static final FdRef B_TO_A = new FdRef(FILE, B_COL, A_COL);
 
-    /** Builds the service the way MasterNode does, and registers the catalog the way the producer does. */
-    private static PartitionSummaryServiceImpl newService() {
+    /**
+     * Builds the service the way MasterNode does, and registers the catalog the way the producer
+     * does. No dependency types listed means the run profiles all of them.
+     */
+    private static PartitionSummaryServiceImpl newService(DependencyKind... profiled) {
         Catalog catalog = new Catalog();
         PartitionSummaryServiceImpl service = PartitionSummaryServiceImpl.create(catalog);
         new CatalogServiceImpl(catalog).registerCatalog(
                 CatalogSnapshot.newBuilder()
                         .addFiles(FileMetadata.newBuilder()
-                                .setFileId(FILE)
-                                .setFileName("t.csv")
-                                .addColumns(ColumnMetadata.newBuilder().setColumnId(A_COL).setName("A"))
-                                .addColumns(ColumnMetadata.newBuilder().setColumnId(B_COL).setName("B")))
+                        .setFileId(FILE)
+                        .setFileName("t.csv")
+                        .addColumns(ColumnMetadata.newBuilder().setColumnId(A_COL).setName("A"))
+                        .addColumns(ColumnMetadata.newBuilder().setColumnId(B_COL).setName("B")))
+                        .addAllDependencies(List.of(profiled))
                         .build(),
                 IGNORE_REPLY);
         return service;
@@ -208,6 +213,32 @@ public class MasterAggregationTest {
 
         report(service, partition(1).addSnapshot(uccViolations(A_COL, 0)));
         assertEquals(Set.of(A, B), service.validUccs());
+    }
+
+    /**
+     * A run that profiles only FDs seeds and checks only FDs. Counts for the other types are
+     * ignored, even ones that would make a UCC or IND hold if those types were profiled.
+     */
+    @Test
+    public void onlyProfiledDependencyTypesAreSeededAndChecked() {
+        PartitionSummaryServiceImpl service = newService(DependencyKind.FD);
+
+        assertEquals(Set.of(A_TO_B, B_TO_A), service.validFds());
+        assertEquals(Set.of(), service.validInds());
+        assertEquals(Set.of(), service.validUccs());
+
+        report(service,
+                indCounts(0, /* A */ 2, /* B */ 2, /* shared */ 2),
+                partition(0).addSnapshot(uccViolations(A_COL, 1)),
+                partition(0).addSnapshot(uccViolations(A_COL, 0)));
+        assertEquals(Set.of(), service.validInds());
+        assertEquals(Set.of(), service.validUccs());
+
+        DependencySnapshot snapshot = service.snapshot();
+        assertEquals(List.of(DependencyKind.FD), snapshot.getCatalog().getDependenciesList());
+        assertEquals(2, snapshot.getCandidates().getFds());
+        assertEquals(0, snapshot.getCandidates().getInds());
+        assertEquals(0, snapshot.getCandidates().getUccs());
     }
 
     /** What the frontend reads: the catalog, the valid dependencies, and a version that moves with them. */
