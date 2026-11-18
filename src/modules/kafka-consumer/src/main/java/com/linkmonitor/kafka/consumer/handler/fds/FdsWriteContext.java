@@ -6,21 +6,20 @@ import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 
 import org.rocksdb.RocksDBException;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.HashMap;
 
 /**
- * FD-specific helper that wraps a {@link WriteContext} and provides read/write
- * operations for the single FD co-occurrence RocksDB bucket (prefix 0x06).
+ * FD-specific helper that wraps a {@link WriteContext}. For a directed column pair
+ * (lhsColId -> rhsColId) it keeps, in RocksDB:
  *
- * For each directed pair (lhsColId -> rhsColId) and each lhsValue, we store
- * a map of { rhsValue -> count }. This naturally supports:
+ *   - a pair count: how many rows have a given (lhsValue, rhsValue), and
+ *   - a distinct count: how many different rhsValues a given lhsValue currently has.
  *
- *   - Insert: increment count for the rhsValue (+1)
- *   - Delete: decrement count for the rhsValue (-1), remove if count <= 0,
- *             delete the whole key if the map becomes empty
- *   - FD check: if the map has more than 1 entry, the FD is violated for that lhsValue
+ * A pair count crossing 0 <-> 1 means an lhsValue gained or lost an rhsValue, which moves the
+ * distinct count; the distinct count crossing 1 <-> 2 means the lhsValue started or stopped
+ * violating the FD, which moves the pair's violation count. Every update reads and writes at
+ * most two small keys, however many rhsValues an lhsValue has. See {@link FdsKeys}.
  */
 public final class FdsWriteContext {
 
@@ -32,85 +31,55 @@ public final class FdsWriteContext {
         this.violations = violations != null ? violations : new HashMap<>();
     }
 
-    // -------------------------------------------------------------------------
-    // Insert — called when isDelete == false
-    // -------------------------------------------------------------------------
-
     /**
-     * Records an insert for one directed pair (lhsColId -> rhsColId).
-     *
-     * Increments the count of rhsValue in the stored map for this (fileId, lhsColId,
-     * rhsColId, lhsValue). If no map exists yet, creates one with { rhsValue: 1 }.
-     *
-     * Example: for row A=s, B=x → key [file, A, B, "s"], map goes from
-     *   {}          to { "x": 1 }     (first row)
-     *   { "x": 1 }  to { "x": 2 }     (second row with same B value)
-     *   { "x": 2 }  to { "x": 2, "y": 1 }  (third row with different B value → violation!)
+     * Records an insert for one directed pair (lhsColId -> rhsColId). A missing pair key reads
+     * as 0: this row is the first with this (lhsValue, rhsValue).
      */
     public void recordInsert(int fileId, int lhsColId, int rhsColId,
                              String lhsValue, String rhsValue) throws RocksDBException {
+        byte[] pairKey = FdsKeys.pairKey(fileId, lhsColId, rhsColId, lhsValue, rhsValue);
+        int count = StateKeys.decodeInt(ctx.get(pairKey));
+        ctx.put(pairKey, StateKeys.encodeInt(count + 1));
 
-        byte[] key = FdsKeys.fdKey(fileId, lhsColId, rhsColId, lhsValue);
-        byte[] existing = ctx.get(key);
-
-        Map<String, Integer> countMap;
-        if (existing == null) {
-            // First time seeing this (lhsValue) for this directed pair
-            countMap = new LinkedHashMap<>();
-        } else {
-            countMap = FdsKeys.decodeCountMap(existing);
+        if (count == 0) {
+            adjustDistinct(fileId, lhsColId, rhsColId, lhsValue, +1);
         }
-
-        boolean wasViolated = countMap.size() > 1;
-        countMap.merge(rhsValue, 1, Integer::sum);
-
-        ctx.put(key, FdsKeys.encodeCountMap(countMap));
-        updateViolationCount(fileId, lhsColId, rhsColId, wasViolated, countMap.size() > 1);
     }
 
-    // -------------------------------------------------------------------------
-    // Delete — called when isDelete == true
-    // -------------------------------------------------------------------------
-
     /**
-     * Records a delete for one directed pair (lhsColId -> rhsColId).
-     *
-     * Decrements the count of rhsValue. If the count drops to 0 or below, the
-     * rhsValue entry is removed from the map. If the map becomes completely
-     * empty, the entire RocksDB key is deleted.
+     * Records a delete for one directed pair (lhsColId -> rhsColId). Removing the last row with
+     * this (lhsValue, rhsValue) deletes the pair key.
      */
-    public void recordDelete(int fileId, int lhsColId, int rhsColId, String lhsValue, String rhsValue) throws RocksDBException {
-
-        byte[] key = FdsKeys.fdKey(fileId, lhsColId, rhsColId, lhsValue);
-        byte[] existing = ctx.get(key);
-
-        if (existing == null) {
-            // Nothing to delete — this pair was never seen
+    public void recordDelete(int fileId, int lhsColId, int rhsColId,
+                             String lhsValue, String rhsValue) throws RocksDBException {
+        byte[] pairKey = FdsKeys.pairKey(fileId, lhsColId, rhsColId, lhsValue, rhsValue);
+        int count = StateKeys.decodeInt(ctx.get(pairKey));
+        if (count == 0) {
+            // This combination was never recorded — nothing to remove.
             return;
         }
 
-        Map<String, Integer> countMap = FdsKeys.decodeCountMap(existing); // countMap = { "x": 3, "y": 1 }
-        boolean wasViolated = countMap.size() > 1;
-
-        Integer currentCount = countMap.get(rhsValue);
-        if (currentCount == null) {
-            // This rhsValue was never recorded — nothing to decrement
-            return;
-        }
-
-        int newCount = currentCount - 1;
-        if (newCount <= 0) {
-            countMap.remove(rhsValue);
+        if (count == 1) {
+            ctx.delete(pairKey);
+            adjustDistinct(fileId, lhsColId, rhsColId, lhsValue, -1);
         } else {
-            countMap.put(rhsValue, newCount);
+            ctx.put(pairKey, StateKeys.encodeInt(count - 1));
         }
+    }
 
-        if (countMap.isEmpty()) {
-            ctx.delete(key);
+    /** Moves lhsValue's distinct rhsValue count; crossing 1 <-> 2 changes whether it violates. */
+    private void adjustDistinct(int fileId, int lhsColId, int rhsColId, String lhsValue, int delta)
+            throws RocksDBException {
+        byte[] distinctKey = FdsKeys.distinctKey(fileId, lhsColId, rhsColId, lhsValue);
+        int before = StateKeys.decodeInt(ctx.get(distinctKey));
+        int after = before + delta;
+
+        if (after <= 0) {
+            ctx.delete(distinctKey);
         } else {
-            ctx.put(key, FdsKeys.encodeCountMap(countMap));
+            ctx.put(distinctKey, StateKeys.encodeInt(after));
         }
-        updateViolationCount(fileId, lhsColId, rhsColId, wasViolated, countMap.size() > 1);
+        updateViolationCount(fileId, lhsColId, rhsColId, before > 1, after > 1);
     }
 
     private void updateViolationCount(int fileId, int lhsColId, int rhsColId,
@@ -121,33 +90,5 @@ public final class FdsWriteContext {
         int updated = Math.max(0, violations.getOrDefault(pair, 0) + (isViolated ? 1 : -1));
         violations.put(pair, updated);
         ctx.put(StateKeys.fdViolationKey(fileId, lhsColId, rhsColId), StateKeys.encodeInt(updated));
-    }
-
-    // -------------------------------------------------------------------------
-    // Query — check FD status
-    // -------------------------------------------------------------------------
-
-    /**
-     * Returns the stored count map { rhsValue -> count } for a directed pair, or null
-     * if the pair has never been seen for this lhsValue.
-     */
-    public Map<String, Integer> getCountMap(int fileId, int lhsColId, int rhsColId,
-                                            String lhsValue) throws RocksDBException {
-        byte[] raw = ctx.get(FdsKeys.fdKey(fileId, lhsColId, rhsColId, lhsValue));
-        return raw == null ? null : FdsKeys.decodeCountMap(raw);
-    }
-
-    /**
-     * Checks if the FD (lhsColId -> rhsColId) is violated for a specific lhsValue.
-     *
-     * A violation means the lhsValue maps to more than one distinct rhsValue
-     * (i.e. the count map has more than 1 entry with count > 0).
-     *
-     * Returns true if violated, false if valid or never seen.
-     */
-    public boolean isViolated(int fileId, int lhsColId, int rhsColId,
-                              String lhsValue) throws RocksDBException {
-        Map<String, Integer> countMap = getCountMap(fileId, lhsColId, rhsColId, lhsValue);
-        return countMap != null && countMap.size() > 1;
     }
 }

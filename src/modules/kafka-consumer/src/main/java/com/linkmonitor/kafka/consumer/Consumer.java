@@ -13,6 +13,10 @@ public class Consumer {
     // contract with the producer, so they stay fixed here.
     private static final List<String> TOPICS = List.of("debezium.ucc_ind", "debezium.fds");
 
+    // Long enough for a worker to finish its batch and close; KafkaConsumer.close() itself
+    // waits up to 30 s by default.
+    private static final long SHUTDOWN_TIMEOUT_MS = 40_000;
+
     public static void main(String[] args) throws InterruptedException {
         ConsumerCommand command = ConsumerCommand.parse(args);
         int numThreads = command.threads;
@@ -35,8 +39,22 @@ public class Consumer {
             threads.add(new Thread(worker, "consumer-worker-" + i));
         }
 
+        // The JVM exits as soon as this hook returns, so it waits for the workers to finish:
+        // each then closes its Kafka consumer, which leaves the group right away instead of
+        // holding its partitions until the session times out, and closes its RocksDB stores.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             for (ConsumerWorker w : workers) w.requestStop();
+            long deadline = System.currentTimeMillis() + SHUTDOWN_TIMEOUT_MS;
+            for (Thread t : threads) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                try {
+                    t.join(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }));
 
         threads.forEach(Thread::start);

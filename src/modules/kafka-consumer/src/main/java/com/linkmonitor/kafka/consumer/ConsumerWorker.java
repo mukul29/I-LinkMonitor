@@ -181,6 +181,10 @@ public final class ConsumerWorker implements Runnable {
                     } catch (CommitFailedException e) {
                         System.err.printf("[worker-%d] Kafka commit failed (rebalance): %s%n",
                                 workerId, e.getMessage());
+                    } catch (WakeupException e) {
+                        // A stop request can land here instead of in poll(). The batch and its
+                        // offset are already in RocksDB, which is where a restart resumes from.
+                        break;
                     }
 
                     for (TopicPartition tp : commitMap.keySet()) {

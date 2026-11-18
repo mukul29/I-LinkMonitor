@@ -4,6 +4,7 @@ import com.linkmonitor.kafka.consumer.LinkEventProto.FdRecord;
 import com.linkmonitor.kafka.consumer.handler.common.PartitionStateLoader;
 import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.handler.fds.FdsHandler;
+import com.linkmonitor.kafka.consumer.handler.fds.FdsKeys;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.ReadCache;
@@ -84,6 +85,69 @@ public class FdsHandlerTest {
         } finally {
             store.close();
         }
+    }
+
+    @Test
+    public void keepsOneCountPerValuePairAndRemovesThemOnDelete() throws Exception {
+        Path path = Files.createTempDirectory("fd-pair-state-");
+        StateStore store = new StateStore(path.toString());
+        Map<FdPair, Integer> violations = new HashMap<>();
+        FdsHandler handler = new FdsHandler();
+
+        try {
+            try (WriteContext ctx = new WriteContext(store, new ReadCache(100),
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                dispatch(handler, ctx, row(1, 0, "s", 1, "x", false));
+                dispatch(handler, ctx, row(1, 0, "s", 1, "x", false));
+                dispatch(handler, ctx, row(1, 0, "s", 1, "y", false));
+                ctx.flush();
+            }
+            assertEquals(2, StateKeys.decodeInt(store.get(FdsKeys.pairKey(1, 0, 1, "s", "x"))));
+            assertEquals(1, StateKeys.decodeInt(store.get(FdsKeys.pairKey(1, 0, 1, "s", "y"))));
+            assertEquals("s maps to two values", 2, StateKeys.decodeInt(store.get(FdsKeys.distinctKey(1, 0, 1, "s"))));
+            assertEquals(1, (int) violations.get(new FdPair(1, 0, 1)));
+
+            try (WriteContext ctx = new WriteContext(store, new ReadCache(100),
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                dispatch(handler, ctx, row(1, 0, "s", 1, "x", true));
+                dispatch(handler, ctx, row(1, 0, "s", 1, "x", true));
+                dispatch(handler, ctx, row(1, 0, "s", 1, "y", true));
+                ctx.flush();
+            }
+            assertEquals("no pair counts left", 0, keysUnder(store, StateKeys.FD_PAIR_PREFIX));
+            assertEquals("no distinct counts left", 0, keysUnder(store, StateKeys.FD_DISTINCT_PREFIX));
+            assertEquals(0, (int) violations.get(new FdPair(1, 0, 1)));
+        } finally {
+            store.close();
+        }
+    }
+
+    /** Without the length prefix, ("ab", "c") and ("a", "bc") would share one pair key. */
+    @Test
+    public void valuePairsThatConcatenateAlikeStaySeparate() throws Exception {
+        Path path = Files.createTempDirectory("fd-key-state-");
+        StateStore store = new StateStore(path.toString());
+        Map<FdPair, Integer> violations = new HashMap<>();
+        FdsHandler handler = new FdsHandler();
+
+        try {
+            try (WriteContext ctx = new WriteContext(store, new ReadCache(100),
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                dispatch(handler, ctx, row(1, 0, "ab", 1, "c", false));
+                dispatch(handler, ctx, row(1, 0, "a", 1, "bc", false));
+                dispatch(handler, ctx, row(1, 0, "a", 1, "zz", false));
+                assertEquals("\"a\" maps to bc and zz", 1, (int) violations.get(new FdPair(1, 0, 1)));
+                ctx.flush();
+            }
+        } finally {
+            store.close();
+        }
+    }
+
+    private static int keysUnder(StateStore store, byte prefix) throws Exception {
+        int[] count = {0};
+        store.scan(new byte[]{prefix}, new byte[]{(byte) (prefix + 1)}, (key, value) -> count[0]++);
+        return count[0];
     }
 
     private static FdRecord row(int file, int lhsColumn, String lhsValue,
