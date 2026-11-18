@@ -1,0 +1,70 @@
+// The proxy's JSON: the master's DependencySnapshot (proto/master_dependencies.proto) with
+// camelCase field names.
+
+export interface ColumnMetadata {
+  columnId: number
+  name: string
+}
+
+export interface FileMetadata {
+  fileId: number
+  fileName: string
+  columns: ColumnMetadata[]
+}
+
+export interface CatalogSnapshot {
+  producerId: string
+  files: FileMetadata[]
+  fdPartitionCount: number
+}
+
+export interface FdDependency {
+  fileId: number
+  lhsColumnId: number
+  rhsColumnId: number
+}
+
+/** Source subseteq target. */
+export interface IndDependency {
+  srcFileId: number
+  srcColumnId: number
+  tgtFileId: number
+  tgtColumnId: number
+}
+
+export interface UccDependency {
+  fileId: number
+  columnId: number
+}
+
+export interface CandidateCounts {
+  fds: number
+  inds: number
+  uccs: number
+}
+
+export interface DependencySnapshot {
+  /** Goes up whenever a verdict changes. */
+  version: number
+  catalog: CatalogSnapshot | null
+  fds: FdDependency[]
+  inds: IndDependency[]
+  uccs: UccDependency[]
+  candidates: CandidateCounts | null
+}
+
+// Stable identities for dependencies: React keys now, and what two snapshots are compared by
+// to find what changed between them.
+export const fdKey = (d: FdDependency) => `${d.fileId}:${d.lhsColumnId}->${d.rhsColumnId}`
+export const indKey = (d: IndDependency) =>
+  `${d.srcFileId}:${d.srcColumnId}<=${d.tgtFileId}:${d.tgtColumnId}`
+export const uccKey = (d: UccDependency) => `${d.fileId}:${d.columnId}`
+
+export async function fetchDependencies(): Promise<DependencySnapshot> {
+  const res = await fetch('/api/dependencies')
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.error ?? `HTTP ${res.status} from /api — is the proxy running?`)
+  }
+  return res.json()
+}

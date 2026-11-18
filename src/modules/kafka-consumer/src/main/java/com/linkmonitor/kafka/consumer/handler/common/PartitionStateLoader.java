@@ -1,6 +1,6 @@
 package com.linkmonitor.kafka.consumer.handler.common;
 
-import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitionData;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedPartitionData;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrDistinct;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.AttrIntersection;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.ColumnViolation;
@@ -96,7 +96,7 @@ public final class PartitionStateLoader {
      * Builds one partition summary message to be sent to the master node.
      * Uses direct file and column IDs to minimize message size.
      */
-    public static AggregatedUccPartitionData buildPartitionSummary(TopicPartition tp,
+    public static AggregatedPartitionData buildPartitionSummary(TopicPartition tp,
                                                                    Map<Long, Integer> violations,
                                                                    Map<Long, Integer> distinct,
                                                                    Map<AttrPair, Integer> intersection,
@@ -115,9 +115,9 @@ public final class PartitionStateLoader {
             }
         }
 
-        AggregatedUccPartitionData.Builder builder = AggregatedUccPartitionData.newBuilder()
+        AggregatedPartitionData.Builder builder = AggregatedPartitionData.newBuilder()
                 .setPartitionId(tp.partition())
-                .setTopicName(tp.topic())
+                // .setTopicName(tp.topic())
                 .setSnapshotTimeMs(System.currentTimeMillis());
 
         for (Map.Entry<Integer, Map<Integer, Integer>> fileEntry : byFile.entrySet()) {
@@ -162,7 +162,6 @@ public final class PartitionStateLoader {
 
             if (fdViolations != null) {
                 for (Map.Entry<FdPair, Integer> e : fdViolations.entrySet()) {
-                    if (e.getValue() <= 0) continue;
                     FdPair pair = e.getKey();
                     builder.addFdViolations(FdViolation.newBuilder()
                             .setFileId(pair.fileId())

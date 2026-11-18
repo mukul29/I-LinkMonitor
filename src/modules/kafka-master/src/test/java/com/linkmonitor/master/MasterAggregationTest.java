@@ -1,229 +1,237 @@
 package com.linkmonitor.master;
 
+import com.linkmonitor.master.MasterMessagesProto.Ack;
+import com.linkmonitor.master.MasterMessagesProto.AggregatedPartitionData;
+import com.linkmonitor.master.MasterMessagesProto.AttrDistinct;
+import com.linkmonitor.master.MasterMessagesProto.AttrIntersection;
+import com.linkmonitor.master.MasterMessagesProto.CatalogSnapshot;
+import com.linkmonitor.master.MasterMessagesProto.ColumnMetadata;
+import com.linkmonitor.master.MasterMessagesProto.ColumnViolation;
+import com.linkmonitor.master.MasterMessagesProto.DependencySnapshot;
+import com.linkmonitor.master.MasterMessagesProto.FdViolation;
+import com.linkmonitor.master.MasterMessagesProto.FileMetadata;
+import com.linkmonitor.master.MasterMessagesProto.FileViolationSummary;
+import com.linkmonitor.master.MasterMessagesProto.UccDependency;
 import io.grpc.stub.StreamObserver;
 import org.junit.Test;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
  * The master is the only place the global picture exists: values are spread over partitions by
- * hash of the value alone, so a partition's counts say nothing on their own. These tests feed
- * it partition reports that are individually misleading and check it still lands on the right
- * answer, by reading the INDs it actually prints rather than re-deriving them.
+ * hash of the value alone, so a partition's counts say nothing on their own. These tests feed it
+ * partition reports and check which dependencies it considers valid afterwards.
  */
 public class MasterAggregationTest {
 
-    private static final StreamObserver<MasterMessagesProto.Ack> IGNORE_REPLY =
-            new StreamObserver<>() {
-                @Override public void onNext(MasterMessagesProto.Ack value) {}
-                @Override public void onError(Throwable t) {}
-                @Override public void onCompleted() {}
-            };
+    private static final StreamObserver<Ack> IGNORE_REPLY = new StreamObserver<>() {
+        @Override public void onNext(Ack value) {}
+        @Override public void onError(Throwable t) {}
+        @Override public void onCompleted() {}
+    };
 
-    // Two attributes, named so the assertions below read as inclusion statements.
+    // One file, t.csv, with two columns A and B.
     private static final int FILE = 1, A_COL = 1, B_COL = 3;
 
-    private static MasterNode.PartitionSummaryServiceImpl serviceWithCatalog() {
-        MasterNode.Catalog catalog = new MasterNode.Catalog();
-        catalog.register(MasterMessagesProto.CatalogSnapshot.newBuilder()
-                .addFiles(MasterMessagesProto.FileMetadata.newBuilder()
-                        .setFileId(FILE)
-                        .setFileName("t.csv")
-                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
-                                .setColumnId(A_COL).setName("A"))
-                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
-                                .setColumnId(B_COL).setName("B")))
-                .build());
-        return new MasterNode.PartitionSummaryServiceImpl(catalog);
+    private static final ColumnRef A = new ColumnRef(FILE, A_COL);
+    private static final ColumnRef B = new ColumnRef(FILE, B_COL);
+    private static final IndPairRef A_IN_B = new IndPairRef(FILE, A_COL, FILE, B_COL);
+    private static final IndPairRef B_IN_A = new IndPairRef(FILE, B_COL, FILE, A_COL);
+    private static final FdRef A_TO_B = new FdRef(FILE, A_COL, B_COL);
+    private static final FdRef B_TO_A = new FdRef(FILE, B_COL, A_COL);
+
+    /** Builds the service the way MasterNode does, and registers the catalog the way the producer does. */
+    private static PartitionSummaryServiceImpl newService() {
+        Catalog catalog = new Catalog();
+        PartitionSummaryServiceImpl service = PartitionSummaryServiceImpl.create(catalog);
+        new CatalogServiceImpl(catalog).registerCatalog(
+                CatalogSnapshot.newBuilder()
+                        .addFiles(FileMetadata.newBuilder()
+                                .setFileId(FILE)
+                                .setFileName("t.csv")
+                                .addColumns(ColumnMetadata.newBuilder().setColumnId(A_COL).setName("A"))
+                                .addColumns(ColumnMetadata.newBuilder().setColumnId(B_COL).setName("B")))
+                        .build(),
+                IGNORE_REPLY);
+        return service;
     }
 
-    /** One partition's view: how many values A holds locally, and how many it shares with B. */
-    private static MasterMessagesProto.AggregatedUccPartitionData partition(
-            int id, int distinctA, int distinctB, int shared) {
-        return MasterMessagesProto.AggregatedUccPartitionData.newBuilder()
-                .setPartitionId(id)
-                .addDistinctSnapshot(MasterMessagesProto.AttrDistinct.newBuilder()
-                        .setFileId(FILE).setColumnId(A_COL).setNumber(distinctA))
-                .addDistinctSnapshot(MasterMessagesProto.AttrDistinct.newBuilder()
-                        .setFileId(FILE).setColumnId(B_COL).setNumber(distinctB))
-                .addIntersectionSnapshot(MasterMessagesProto.AttrIntersection.newBuilder()
-                        .setAFileId(FILE).setAColumnId(A_COL)
-                        .setBFileId(FILE).setBColumnId(B_COL).setNumber(shared))
+    private static void report(PartitionSummaryServiceImpl service, AggregatedPartitionData.Builder... reports) {
+        for (AggregatedPartitionData.Builder r : reports) {
+            service.reportPartitionSummary(r.build(), IGNORE_REPLY);
+        }
+    }
+
+    private static AggregatedPartitionData.Builder partition(int id) {
+        return AggregatedPartitionData.newBuilder().setPartitionId(id);
+    }
+
+    /** One partition's IND counts: distinct values of A and of B, and how many they share. */
+    private static AggregatedPartitionData.Builder indCounts(int id, int distinctA, int distinctB, int shared) {
+        return partition(id)
+                .addDistinctSnapshot(distinct(A_COL, distinctA))
+                .addDistinctSnapshot(distinct(B_COL, distinctB))
+                .addIntersectionSnapshot(sharedAB(shared));
+    }
+
+    private static AttrDistinct distinct(int column, int count) {
+        return AttrDistinct.newBuilder().setFileId(FILE).setColumnId(column).setNumber(count).build();
+    }
+
+    private static AttrIntersection sharedAB(int count) {
+        return AttrIntersection.newBuilder()
+                .setAFileId(FILE).setAColumnId(A_COL)
+                .setBFileId(FILE).setBColumnId(B_COL)
+                .setNumber(count)
                 .build();
     }
 
-    /** Reports every partition, returning the INDs printed after the last one. */
-    private static List<String> indsAfterReporting(
-            MasterNode.PartitionSummaryServiceImpl svc,
-            MasterMessagesProto.AggregatedUccPartitionData... reports) {
+    private static FileViolationSummary uccViolations(int column, int count) {
+        return FileViolationSummary.newBuilder()
+                .setFileId(FILE)
+                .addViolations(ColumnViolation.newBuilder().setColumnId(column).setNumber(count))
+                .build();
+    }
 
-        PrintStream realOut = System.out;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        try {
-            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
-            for (MasterMessagesProto.AggregatedUccPartitionData r : reports) {
-                svc.reportPartitionSummary(r, IGNORE_REPLY);
-            }
-        } finally {
-            System.setOut(realOut);
-        }
+    private static FdViolation fdViolations(int lhs, int rhs, int count) {
+        return FdViolation.newBuilder()
+                .setFileId(FILE).setLhsColumnId(lhs).setRhsColumnId(rhs).setViolatingValues(count)
+                .build();
+    }
 
-        String out = captured.toString(StandardCharsets.UTF_8);
-        // Every report re-prints the whole picture; only the final block is current.
-        String last = out.substring(out.lastIndexOf("==== current INDs"));
+    /** Before any data, nothing has been violated, so every candidate from the catalog is valid. */
+    @Test
+    public void catalogSeedsEveryCandidateAsValid() {
+        PartitionSummaryServiceImpl service = newService();
 
-        List<String> inds = new ArrayList<>();
-        for (String line : last.split("\n")) {
-            int at = line.indexOf("IND candidate: ");
-            if (at >= 0) inds.add(line.substring(at + "IND candidate: ".length()).trim());
-        }
-        return inds;
+        assertEquals(Set.of(A_TO_B, B_TO_A), service.validFds());
+        assertEquals(Set.of(A_IN_B, B_IN_A), service.validInds());
+        assertEquals(Set.of(A, B), service.validUccs());
     }
 
     /**
-     * A holds 2 values here and shares both with B, so this partition alone would say A is
-     * contained in B. It must not be reported until every partition agrees.
+     * Partition 1 alone would say A is contained in B: A holds 2 values there and shares both.
+     * But A's third value lives in partition 2, where B has nothing, so A subseteq B fails.
      */
     @Test
     public void partitionLocalInclusionIsNotEnoughOnItsOwn() {
-        MasterNode.PartitionSummaryServiceImpl svc = serviceWithCatalog();
+        PartitionSummaryServiceImpl service = newService();
 
-        List<String> inds = indsAfterReporting(svc,
-                partition(1, /* A */ 2, /* B */ 2, /* shared */ 2),
-                partition(2, /* A */ 1, /* B */ 0, /* shared */ 0));
+        report(service,
+                indCounts(1, /* A */ 2, /* B */ 2, /* shared */ 2),
+                indCounts(2, /* A */ 1, /* B */ 0, /* shared */ 0));
 
-        // Globally A holds 3 values but shares only 2 — the third lives in partition 2, where B
-        // never appears at all. An attribute absent from a partition must still count against it.
-        assertTrue("A subseteq B must not be reported: " + inds,
-                inds.stream().noneMatch(s -> s.startsWith("t.csv:A subseteq t.csv:B")));
+        // A: 3 distinct, 2 shared. B: 2 distinct, 2 shared.
+        assertEquals(Set.of(B_IN_A), service.validInds());
     }
 
-    /** With every partition's values accounted for, the inclusion does hold. */
     @Test
-    public void inclusionIsReportedOnceEveryPartitionAgrees() {
-        MasterNode.PartitionSummaryServiceImpl svc = serviceWithCatalog();
+    public void inclusionHoldsOnceEveryPartitionAgrees() {
+        PartitionSummaryServiceImpl service = newService();
 
-        List<String> inds = indsAfterReporting(svc,
-                partition(1, /* A */ 2, /* B */ 2, /* shared */ 2),
-                partition(2, /* A */ 1, /* B */ 4, /* shared */ 1));
+        report(service,
+                indCounts(1, /* A */ 2, /* B */ 2, /* shared */ 2),
+                indCounts(2, /* A */ 1, /* B */ 4, /* shared */ 1));
 
-        assertTrue("A subseteq B should be reported: " + inds,
-                inds.contains("t.csv:A subseteq t.csv:B"));
-        // B holds 6 values and shares 3, so the reverse must not hold.
-        assertTrue("B subseteq A must not be reported: " + inds,
-                inds.stream().noneMatch(s -> s.startsWith("t.csv:B subseteq t.csv:A")));
+        // A: 3 distinct, all 3 shared. B: 6 distinct, only 3 shared.
+        assertEquals(Set.of(A_IN_B), service.validInds());
+    }
+
+    /** A pair no partition reported shares nothing, so neither non-empty attribute contains the other. */
+    @Test
+    public void pairsNeverReportedShareNothing() {
+        PartitionSummaryServiceImpl service = newService();
+
+        report(service, partition(1)
+                .addDistinctSnapshot(distinct(A_COL, 3))
+                .addDistinctSnapshot(distinct(B_COL, 5)));
+
+        assertEquals(Set.of(), service.validInds());
     }
 
     /**
-     * A pair no partition ever reported shares nothing, which is a real answer rather than a
-     * missing one: an attribute sharing no values is contained in nothing, and an attribute
-     * whose every value is shared is contained even though the pair was only ever reported once.
+     * A report may carry only the counts that changed. The master must combine them with what
+     * the partition reported before, not treat the missing counts as 0.
      */
     @Test
-    public void pairsNeverReportedAreTreatedAsSharingNothing() {
-        MasterNode.PartitionSummaryServiceImpl svc = serviceWithCatalog();
+    public void reportCarryingOnlyChangedKeysIsApplied() {
+        PartitionSummaryServiceImpl service = newService();
 
-        MasterMessagesProto.AggregatedUccPartitionData onlyDistincts =
-                MasterMessagesProto.AggregatedUccPartitionData.newBuilder()
-                        .setPartitionId(1)
-                        .addDistinctSnapshot(MasterMessagesProto.AttrDistinct.newBuilder()
-                                .setFileId(FILE).setColumnId(A_COL).setNumber(3))
-                        .addDistinctSnapshot(MasterMessagesProto.AttrDistinct.newBuilder()
-                                .setFileId(FILE).setColumnId(B_COL).setNumber(5))
-                        .build();
+        // A = {x, y}, B = {x, y}
+        report(service, indCounts(0, 2, 2, 2));
+        assertEquals(Set.of(A_IN_B, B_IN_A), service.validInds());
 
-        assertEquals("no intersections reported means no inclusions",
-                List.of(), indsAfterReporting(svc, onlyDistincts));
+        // z enters B only: just distinct(B) changes.
+        report(service, partition(0).addDistinctSnapshot(distinct(B_COL, 3)));
+        assertEquals(Set.of(A_IN_B), service.validInds());
+
+        // z enters A: distinct(A) and shared change, distinct(B) doesn't.
+        report(service, partition(0)
+                .addDistinctSnapshot(distinct(A_COL, 3))
+                .addIntersectionSnapshot(sharedAB(3)));
+        assertEquals(Set.of(A_IN_B, B_IN_A), service.validInds());
     }
 
     @Test
-    public void fdSnapshotsAreCombinedAndUpdatedInRealtime() {
-        MasterNode.Catalog catalog = new MasterNode.Catalog();
-        catalog.register(MasterMessagesProto.CatalogSnapshot.newBuilder()
-                .addFiles(MasterMessagesProto.FileMetadata.newBuilder()
-                        .setFileId(FILE)
-                        .setFileName("t.csv")
-                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
-                                .setColumnId(A_COL).setName("A"))
-                        .addColumns(MasterMessagesProto.ColumnMetadata.newBuilder()
-                                .setColumnId(B_COL).setName("B")))
-                .build());
-        MasterNode.PartitionSummaryServiceImpl svc =
-                new MasterNode.PartitionSummaryServiceImpl(catalog);
+    public void fdViolationsAreSummedAcrossPartitions() {
+        PartitionSummaryServiceImpl service = newService();
 
-        String firstReport = fdOutputAfterReporting(svc, fdPartition(0, 1));
-        assertTrue("FD violations should be visible before every partition reports",
-                firstReport.contains("FD violated: t.csv:A -> t.csv:B (1 violating LHS value(s))"));
-        assertTrue("FD candidates should be visible before every partition reports",
-                firstReport.contains("FD candidate: t.csv:B -> t.csv:A"));
-        assertTrue(firstReport.contains("combined across 1 reported FD partition(s)"));
-        assertFalse(firstReport.contains("waiting for FD partition snapshots"));
+        report(service,
+                partition(0).addFdViolations(fdViolations(A_COL, B_COL, 1)),
+                partition(1).addFdViolations(fdViolations(A_COL, B_COL, 2)));
+        assertEquals(Set.of(B_TO_A), service.validFds());
 
-        List<String> first = fdsAfterReporting(svc, fdPartition(1, 2));
-        assertTrue(first.stream().anyMatch(s -> s.startsWith("FD violated: t.csv:A -> t.csv:B")));
-        assertTrue(first.stream().anyMatch(s -> s.startsWith("FD candidate: t.csv:B -> t.csv:A")));
-        assertTrue(first.stream().anyMatch(s -> s.contains("3 violating LHS value")));
+        // Partition 1 still reports violations.
+        report(service, partition(0).addFdViolations(fdViolations(A_COL, B_COL, 0)));
+        assertEquals(Set.of(B_TO_A), service.validFds());
 
-        List<String> afterDelete = fdsAfterReporting(svc,
-                fdPartition(0, 0),
-                fdPartition(1, 0));
-        assertTrue("replacing a partition snapshot must restore the FD",
-                afterDelete.stream().anyMatch(s -> s.startsWith("FD candidate: t.csv:A -> t.csv:B")));
+        report(service, partition(1).addFdViolations(fdViolations(A_COL, B_COL, 0)));
+        assertEquals(Set.of(A_TO_B, B_TO_A), service.validFds());
     }
 
-    private static MasterMessagesProto.AggregatedUccPartitionData fdPartition(int id, int violations) {
-        MasterMessagesProto.AggregatedUccPartitionData.Builder builder =
-                MasterMessagesProto.AggregatedUccPartitionData.newBuilder()
-                        .setPartitionId(id)
-                        .setTopicName("debezium.fds");
-        if (violations > 0) {
-            builder.addFdViolations(MasterMessagesProto.FdViolation.newBuilder()
-                    .setFileId(FILE)
-                    .setLhsColumnId(A_COL)
-                    .setRhsColumnId(B_COL)
-                    .setViolatingValues(violations));
-        }
-        return builder.build();
+    @Test
+    public void uccViolationsAreSummedAcrossPartitions() {
+        PartitionSummaryServiceImpl service = newService();
+
+        report(service,
+                partition(0).addSnapshot(uccViolations(A_COL, 1)),
+                partition(1).addSnapshot(uccViolations(A_COL, 1)));
+        assertEquals(Set.of(B), service.validUccs());
+
+        // Partition 1 still reports a duplicate.
+        report(service, partition(0).addSnapshot(uccViolations(A_COL, 0)));
+        assertEquals(Set.of(B), service.validUccs());
+
+        report(service, partition(1).addSnapshot(uccViolations(A_COL, 0)));
+        assertEquals(Set.of(A, B), service.validUccs());
     }
 
-    private static List<String> fdsAfterReporting(
-            MasterNode.PartitionSummaryServiceImpl svc,
-            MasterMessagesProto.AggregatedUccPartitionData... reports) {
-        String out = fdOutputAfterReporting(svc, reports);
+    /** What the frontend reads: the catalog, the valid dependencies, and a version that moves with them. */
+    @Test
+    public void snapshotListsValidDependenciesAndVersionTracksVerdictChanges() {
+        PartitionSummaryServiceImpl service = newService();
 
-        String last = out.substring(out.lastIndexOf("==== current FDs"));
-        List<String> result = new ArrayList<>();
-        for (String line : last.split("\n")) {
-            int candidate = line.indexOf("FD candidate: ");
-            int violated = line.indexOf("FD violated: ");
-            int at = candidate >= 0 ? candidate : violated;
-            if (at >= 0) result.add(line.substring(at).trim());
-        }
-        return result;
-    }
+        DependencySnapshot seeded = service.snapshot();
+        assertEquals("t.csv", seeded.getCatalog().getFiles(0).getFileName());
+        assertEquals(2, seeded.getCandidates().getFds());
+        assertEquals(2, seeded.getCandidates().getInds());
+        assertEquals(2, seeded.getCandidates().getUccs());
+        assertEquals(2, seeded.getFdsCount());
+        assertEquals(2, seeded.getIndsCount());
+        assertEquals(2, seeded.getUccsCount());
 
-    private static String fdOutputAfterReporting(
-            MasterNode.PartitionSummaryServiceImpl svc,
-            MasterMessagesProto.AggregatedUccPartitionData... reports) {
-        PrintStream realOut = System.out;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        try {
-            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
-            for (MasterMessagesProto.AggregatedUccPartitionData report : reports) {
-                svc.reportPartitionSummary(report, IGNORE_REPLY);
-            }
-        } finally {
-            System.setOut(realOut);
-        }
+        report(service, partition(0).addSnapshot(uccViolations(A_COL, 1)));
+        DependencySnapshot violated = service.snapshot();
+        assertTrue(violated.getVersion() > seeded.getVersion());
+        assertEquals(List.of(UccDependency.newBuilder().setFileId(FILE).setColumnId(B_COL).build()),
+                violated.getUccsList());
 
-        return captured.toString(StandardCharsets.UTF_8);
+        // The same report again changes no verdict, so the version stays put.
+        report(service, partition(0).addSnapshot(uccViolations(A_COL, 1)));
+        assertEquals(violated.getVersion(), service.snapshot().getVersion());
     }
 }

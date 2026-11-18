@@ -9,8 +9,8 @@ import io.grpc.ManagedChannelBuilder;
  * Registers the producer's file/column names with the master node.
  *
  * The Kafka stream only carries integer ids, and the producer is the only
- * component that ever reads the CSV headers — so without this handshake the
- * master can only report "file=0 col=3" instead of "XYZ.csv, Age".
+ * component that ever reads the CSV headers. The master needs the catalog to
+ * name files and columns, and to build its candidate dependencies.
  */
 public class CatalogClient {
 
@@ -29,8 +29,8 @@ public class CatalogClient {
     }
 
     /**
-     * Best-effort — a replay is still useful without the master, so a failure here
-     * is reported and swallowed rather than aborting the run.
+     * Retries connection failures up to {@link #MAX_ATTEMPTS} times; a rejection is final.
+     * Failures are reported here, and the caller decides whether to carry on.
      *
      * @return true if the master accepted the catalog
      */
@@ -58,7 +58,7 @@ public class CatalogClient {
             }
         }
 
-        System.err.println("[producer] continuing without catalog — master will log raw ids");
+        System.err.println("[producer] catalog registration failed after " + MAX_ATTEMPTS + " attempt(s)");
         return false;
     }
 

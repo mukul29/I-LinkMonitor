@@ -19,7 +19,7 @@ flowchart LR
   RocksDB --> Offset[Commit Kafka offset]
 
   Viol --> Summary[buildPartitionSummary()]
-  Summary --> SummaryProto[AggregatedUccPartitionData protobuf]
+  Summary --> SummaryProto[AggregatedPartitionData protobuf]
   SummaryProto --> Grpc[Partition gRPC client -> Master service]
   Grpc --> Master[MasterNode in kafka-master]
   Master --> Aggregator[Aggregate per-partition snapshots]
@@ -45,7 +45,7 @@ The current consumer-side summary was useful as a first pass, but the intended p
 
 - `kafka-consumer` remains the ingestion/processing side for Kafka events.
 - `kafka-master` becomes the independent orchestration service.
-- each consumer partition pushes its `AggregatedUccPartitionData` snapshot to the master through gRPC, not through a Kafka summary topic.
+- each consumer partition pushes its `AggregatedPartitionData` snapshot to the master through gRPC, not through a Kafka summary topic.
 - the master node aggregates those partition snapshots, decides which UCC candidates matter, and exposes live updates to a UI over WebSockets.
 
 ## Partition summary message format
@@ -63,7 +63,7 @@ message FileViolationSummary {
   repeated ColumnViolation violations = 2;
 }
 
-message AggregatedUccPartitionData {
+message AggregatedPartitionData {
   int32 partition_id = 1;
   repeated FileViolationSummary snapshot = 2;
   int64 snapshot_time_ms = 3;

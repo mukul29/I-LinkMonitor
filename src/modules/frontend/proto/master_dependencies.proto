@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+// The part of the master's API the frontend reads: a copy of the relevant definitions from
+// kafka-master/src/main/proto. Field numbers must match the master's.
+
+import "google/protobuf/empty.proto";
+
+message ColumnMetadata {
+  int32 column_id = 1;
+  string name = 2;
+}
+
+message FileMetadata {
+  int32 file_id = 1;
+  string file_name = 2;
+  repeated ColumnMetadata columns = 3;
+}
+
+message CatalogSnapshot {
+  string producer_id = 1;
+  repeated FileMetadata files = 2;
+  int32 fd_partition_count = 3;
+}
+
+message FdDependency {
+  int32 file_id = 1;
+  int32 lhs_column_id = 2;
+  int32 rhs_column_id = 3;
+}
+
+// Source subseteq target.
+message IndDependency {
+  int32 src_file_id = 1;
+  int32 src_column_id = 2;
+  int32 tgt_file_id = 3;
+  int32 tgt_column_id = 4;
+}
+
+message UccDependency {
+  int32 file_id = 1;
+  int32 column_id = 2;
+}
+
+message CandidateCounts {
+  int32 fds = 1;
+  int32 inds = 2;
+  int32 uccs = 3;
+}
+
+message DependencySnapshot {
+  // Goes up whenever a verdict changes, so a reader can tell whether anything moved.
+  int64 version = 1;
+  CatalogSnapshot catalog = 2;
+  repeated FdDependency fds = 3;
+  repeated IndDependency inds = 4;
+  repeated UccDependency uccs = 5;
+  CandidateCounts candidates = 6;
+}
+
+service PartitionSummaryService {
+  rpc GetDependencies (google.protobuf.Empty) returns (DependencySnapshot);
+}

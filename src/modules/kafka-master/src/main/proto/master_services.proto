@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+import "google/protobuf/empty.proto";
+import "master_messages.proto";
+
+option java_package = "com.linkmonitor.master";
+option java_outer_classname = "MasterServicesProto";
+
+service PartitionSummaryService {
+  rpc ReportPartitionSummary (AggregatedPartitionData) returns (Ack);
+  // The catalog and every dependency currently valid; the frontend polls this.
+  rpc GetDependencies (google.protobuf.Empty) returns (DependencySnapshot);
+}
+
+// Called once by the producer at startup, before it publishes any deltas.
+service CatalogService {
+  rpc RegisterCatalog (CatalogSnapshot) returns (Ack);
+  // Consumers call this to fetch the complete catalog snapshot.
+  rpc GetCatalog (google.protobuf.Empty) returns (CatalogSnapshot);
+}

@@ -265,13 +265,21 @@ public class Producer {
             streams.add(new TableStream(csvFiles.get(fileId), fileId, BATCH_SIZE));
         }
 
-        // Hand the master the id -> name mapping before any deltas go out, so its
-        // very first aggregate log can name files and columns.
+        // The master builds its candidate dependencies from the catalog, so it must have
+        // it before any deltas go out.
         CatalogClient catalogClient = new CatalogClient(MASTER_HOST, MASTER_PORT);
+        boolean registered;
         try {
-            catalogClient.register(buildCatalog(streams));
+            registered = catalogClient.register(buildCatalog(streams));
         } finally {
             catalogClient.closeQuietly();
+        }
+        if (!registered) {
+            System.err.println("[producer] master did not accept the catalog; not sending data");
+            for (TableStream s : streams) {
+                try { s.close(); } catch (IOException ignore) {}
+            }
+            return;
         }
 
         System.out.printf("%nInterleaving %d table(s) -> %s (batchSize=%d)%n%n",

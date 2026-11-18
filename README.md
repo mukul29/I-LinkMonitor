@@ -55,7 +55,7 @@ The producer also publishes one `FdRecord` per row and determinant column to `de
 
 Build a workload once per dataset, then start Kafka, the master node, the consumer(s), and replay.
 
-Each step starts from the repo root, so steps 2–4 can each have their own terminal.
+Each step starts from the repo root, so steps 2–5 can each have their own terminal.
 
 ```bash
 # 0. Workload — compile data/TPCH into data/TPCH-workload (one-off per dataset)
@@ -80,7 +80,15 @@ docker logs -f link-monitor-consumer    # use -d above; if you want to watch
 cd src/modules/kafka-producer
 mvn clean install
 mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer
+
+# 5. Frontend — dependency viewer (needs Bun); starts the gRPC proxy and the Vite dev server
+cd src/modules/frontend
+cp .env.example .env    # optional: the defaults point at a local master
+bun install
+bun run dev
 ```
+
+The frontend shows the dependencies the master currently considers valid, refreshed every second. Browsers can't call gRPC, so `bun run dev` also starts a small proxy (`server/proxy.ts`, port 3001) that calls the master's `GetDependencies` and returns JSON; Vite forwards `/api` to it. Point the proxy at a different master with `MASTER_GRPC_HOST` / `MASTER_GRPC_PORT`, or move it with `PROXY_PORT`, in `.env` (see `.env.example`). Vite prints the page's URL (http://localhost:5173 unless that port is taken).
 
 The producer replays workloads only; pointing `-DdataDir` at a raw dataset fails fast with a message telling you to generate one first. It takes `-DbatchSize` (default 1000) and `-DflushPerBatch` (default true), and prints a summary of operations replayed, delta messages sent, values cancelled within a batch, and throughput. Changing `batchSize` never changes the consumer's final state — but replaying into a topic that already holds a workload does, so reset with `scripts/reset.sh` before each run.
 

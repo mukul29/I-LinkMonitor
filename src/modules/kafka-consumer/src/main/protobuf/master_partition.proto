@@ -44,13 +44,13 @@ message FdViolation {
 // an attribute, so neither depends on the partition having heard of every attribute.
 // The master sums each across partitions; A subseteq B holds exactly when
 // distinct(A) == intersection(A, B).
-message AggregatedUccPartitionData {
+message AggregatedPartitionData {
   int32 partition_id = 1;
   repeated FileViolationSummary snapshot = 2;
   int64 snapshot_time_ms = 3;
   repeated AttrDistinct distinct_snapshot = 4;
   repeated AttrIntersection intersection_snapshot = 5;
-  string topic_name = 6;
+  // string topic_name = 6;
   repeated FdViolation fd_violations = 7;
 }
 
@@ -60,5 +60,5 @@ message Ack {
 }
 
 service PartitionSummaryService {
-  rpc ReportPartitionSummary (AggregatedUccPartitionData) returns (Ack);
+  rpc ReportPartitionSummary (AggregatedPartitionData) returns (Ack);
 }

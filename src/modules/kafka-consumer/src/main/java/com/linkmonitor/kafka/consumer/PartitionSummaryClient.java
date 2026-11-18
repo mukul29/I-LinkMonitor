@@ -1,6 +1,6 @@
 package com.linkmonitor.kafka.consumer;
 
-import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedUccPartitionData;
+import com.linkmonitor.kafka.consumer.MasterPartitionProto.AggregatedPartitionData;
 import com.linkmonitor.kafka.consumer.MasterPartitionProto.Ack;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -16,7 +16,7 @@ public class PartitionSummaryClient {
         this.blockingStub = PartitionSummaryServiceGrpc.newBlockingStub(channel);
     }
 
-    public void report(AggregatedUccPartitionData summary) {
+    public void report(AggregatedPartitionData summary) {
         try {
             Ack ack = blockingStub.reportPartitionSummary(summary);
             if (!ack.getAccepted()) {
