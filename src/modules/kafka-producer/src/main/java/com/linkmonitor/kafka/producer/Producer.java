@@ -2,14 +2,10 @@ package com.linkmonitor.kafka.producer;
 
 import com.linkmonitor.kafka.producer.serialization.InvertedIndexDeltaSerializer;
 import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.ConsumerGroupDescription;
-import org.apache.kafka.clients.admin.MemberDescription;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.common.ConsumerGroupState;
-import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 
@@ -21,8 +17,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class Producer {
 
@@ -221,81 +215,6 @@ public class Producer {
     }
 
     // ---------------------------------------------------------------------------
-    // Waiting for consumers
-    // ---------------------------------------------------------------------------
-    // How a consumer's worker is listed in the group: <name>-<worker>of<threads>.
-    private static final Pattern WORKER_CLIENT_ID = Pattern.compile("(.+)-(\\d+)of(\\d+)");
-    private static final long AWAIT_POLL_MS = 500;
-
-    /**
-     * Blocks until the group has settled with {@code consumers} consumers, each with all of its
-     * workers in, so every partition is where it will stay before any data is sent. A partition's
-     * state lives only with the consumer that read it, so a partition that moved to another
-     * machine after data started flowing would carry on there without it. Prints who it is still
-     * waiting for whenever that changes.
-     */
-    private static void awaitConsumers(String bootstrapServers, String groupId, int consumers) throws Exception {
-        Properties props = new Properties();
-        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
-
-        try (AdminClient admin = AdminClient.create(props)) {
-            String lastStatus = null;
-            while (true) {
-                ConsumerGroupState state = ConsumerGroupState.DEAD;
-                Collection<MemberDescription> members = List.of();
-                try {
-                    ConsumerGroupDescription group = admin.describeConsumerGroups(List.of(groupId))
-                            .describedGroups().get(groupId).get();
-                    state = group.state();
-                    members = group.members();
-                } catch (ExecutionException e) {
-                    // Nobody has joined the group yet.
-                    if (!(e.getCause() instanceof GroupIdNotFoundException)) throw e;
-                }
-
-                // Per consumer name: its workers in the group, and how many workers it has.
-                Map<String, Integer> joined = new TreeMap<>();
-                Map<String, Integer> threads = new HashMap<>();
-                List<String> unnamed = new ArrayList<>();
-                for (MemberDescription member : members) {
-                    Matcher m = WORKER_CLIENT_ID.matcher(member.clientId());
-                    if (m.matches()) {
-                        joined.merge(m.group(1), 1, Integer::sum);
-                        threads.put(m.group(1), Integer.parseInt(m.group(3)));
-                    } else {
-                        unnamed.add(member.clientId());
-                    }
-                }
-
-                List<String> parts = new ArrayList<>();
-                joined.forEach((name, count) -> parts.add(name + " " + count + "/" + threads.get(name)
-                        + (count > threads.get(name) ? " (more workers than it has: is its --name shared?)" : "")));
-                if (!unnamed.isEmpty()) {
-                    parts.add("workers without a consumer name " + unnamed);
-                }
-                String consumersIn = parts.isEmpty() ? "none yet" : String.join(", ", parts);
-
-                boolean allIn = joined.size() == consumers
-                        && unnamed.isEmpty()
-                        && joined.entrySet().stream().allMatch(e -> e.getValue().equals(threads.get(e.getKey())));
-                if (allIn && state == ConsumerGroupState.STABLE) {
-                    System.out.printf("[producer] all %d consumer(s) in group %s: %s; sending%n",
-                            consumers, groupId, consumersIn);
-                    return;
-                }
-
-                String status = String.format("[producer] waiting for %d consumer(s) in group %s (%s): %s",
-                        consumers, groupId, state, consumersIn);
-                if (!status.equals(lastStatus)) {
-                    System.out.println(status);
-                    lastStatus = status;
-                }
-                Thread.sleep(AWAIT_POLL_MS);
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------
     // Main
     // ---------------------------------------------------------------------------
     public static void main(String[] args) throws Exception {
@@ -350,12 +269,6 @@ public class Producer {
                 try { s.close(); } catch (IOException ignore) {}
             }
             return;
-        }
-
-        // Consumers join the group only once the master has the catalog, so this comes after
-        // registering it.
-        if (command.awaitConsumers > 0) {
-            awaitConsumers(command.bootstrapServers, command.groupId, command.awaitConsumers);
         }
 
         List<String> topics = new ArrayList<>();

@@ -9,7 +9,6 @@ import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -21,7 +20,6 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.rocksdb.RocksDBException;
 
 import java.time.Duration;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +27,7 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * One consumer instance in the group: owns a KafkaConsumer, its assigned partitions'
+ * One worker: owns a KafkaConsumer reading a fixed set of partitions, and those partitions'
  * state stores and violation maps. Run on a dedicated thread.
  *
  * Stop by calling {@link #requestStop()} from any thread — the worker exits cleanly
@@ -40,7 +38,7 @@ public final class ConsumerWorker implements Runnable {
     private static final int EMPTY_POLLS_ALERT_LIMIT = 5;
 
     private final int workerId;
-    private final List<String> topics;
+    private final List<TopicPartition> partitions;
     private final String stateDir;
     private final KafkaConsumer<String, byte[]> consumer;
 
@@ -59,8 +57,8 @@ public final class ConsumerWorker implements Runnable {
     private final int rocksdbBackgroundJobs;
     private final int rocksdbStatsIntervalSeconds;   // 0 = no RocksDB statistics
 
-    public ConsumerWorker(int workerId, String clientId, String bootstrapServers, String groupId,
-                          String stateDir, List<String> topics,
+    public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
+                          String stateDir, List<TopicPartition> partitions,
                           String masterHost, int masterPort, HandlerFactory handlers,
                           int maxPollRecords, int reportIntervalMs, int rocksdbBackgroundJobs,
                           int rocksdbStatsIntervalSeconds) {
@@ -70,22 +68,19 @@ public final class ConsumerWorker implements Runnable {
         this.rocksdbBackgroundJobs = rocksdbBackgroundJobs;
         this.rocksdbStatsIntervalSeconds = rocksdbStatsIntervalSeconds;
         this.stateDir = stateDir;
-        this.topics = topics;
+        this.partitions = partitions;
 
         Properties props = new Properties();
         props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         props.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
-        // The name the group lists this worker under, which the producer's --awaitConsumers reads.
-        props.put(ConsumerConfig.CLIENT_ID_CONFIG, clientId);
+        props.put(ConsumerConfig.CLIENT_ID_CONFIG, "link-monitor-" + workerId);
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         // The producer creates the topics with the partition count the pipeline expects.
-        // Subscribing must never create them, or they get the broker's default of 1.
+        // Reading must never create them, or they get the broker's default of 1.
         props.put(ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, "false");
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
-                "org.apache.kafka.clients.consumer.RangeAssignor");
         props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, maxPollRecords);
         this.consumer = new KafkaConsumer<>(props);
         // TODO: better to move everything to docker and have its own internal network handle everything
@@ -107,55 +102,14 @@ public final class ConsumerWorker implements Runnable {
                 : null;
 
         try {
-            consumer.subscribe(topics, new ConsumerRebalanceListener() {
-                @Override
-                public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
-                    for (TopicPartition tp : partitions) {
-                        String path = stateDir + "/" + tp.topic() + "-" + tp.partition();
-                        try {
-                            StateStore store = new StateStore(path, rocksdbStatsIntervalSeconds > 0,
-                                    rocksdbBackgroundJobs);
-                            stores.put(tp, store);
-                            violationsMaps.put(tp, PartitionStateLoader.loadViolations(store));
-                            // local IND contribution: distinct counts and shared-value counts
-                            distinctMaps.put(tp, PartitionStateLoader.loadDistinct(store));
-                            intersectionMaps.put(tp, PartitionStateLoader.loadIntersections(store));
-                            fdViolationMaps.put(tp, PartitionStateLoader.loadFdViolations(store));
-                            unreportedChanges.put(tp, new UnreportedChanges());
-                            long storedOffset = store.readOffset();
-                            if (storedOffset != StateStore.NO_OFFSET) {
-                                consumer.seek(tp, storedOffset + 1);
-                            }
-                            // Every entry, whatever an earlier owner reported: later reports
-                            // only carry what changes.
-                            reportSummary(tp, true);
-                        } catch (RocksDBException e) {
-                            throw new RuntimeException("Failed to open state store at " + path, e);
-                        }
-                    }
-                }
+            // Assigned rather than subscribed: Kafka never moves these partitions to another
+            // worker, as their state lives only in this machine's stores.
+            consumer.assign(partitions);
+            for (TopicPartition tp : partitions) {
+                open(tp);
+            }
 
-                @Override
-                public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
-                    for (TopicPartition tp : partitions) {
-                        // The next owner reports from the same store, but send what this worker
-                        // has applied now rather than leave the master behind until then.
-                        reportQuietly(tp);
-                        unreportedChanges.remove(tp);
-                        lastReportNanos.remove(tp);
-                        StateStore store = stores.remove(tp);
-                        violationsMaps.remove(tp);
-                        distinctMaps.remove(tp);
-                        intersectionMaps.remove(tp);
-                        fdViolationMaps.remove(tp);
-                        if (store != null) {
-                            store.close();
-                        }
-                    }
-                }
-            });
-
-            System.out.printf("[worker-%d] Subscribed to %s%n", workerId, topics);
+            System.out.printf("[worker-%d] Reading %s%n", workerId, partitions);
 
             while (true) {
                 ConsumerRecords<String, byte[]> records;
@@ -226,6 +180,32 @@ public final class ConsumerWorker implements Runnable {
             stores.values().forEach(StateStore::close);
             summaryClient.closeQuietly();
             consumer.close();
+        }
+    }
+
+    /**
+     * Opens {@code tp}'s state store and loads its counts, resumes reading after the last offset
+     * the store applied, and reports every entry: the master may be new, or may hold what this
+     * worker reported before it restarted, and later reports only carry what changes.
+     */
+    private void open(TopicPartition tp) {
+        String path = stateDir + "/" + tp.topic() + "-" + tp.partition();
+        try {
+            StateStore store = new StateStore(path, rocksdbStatsIntervalSeconds > 0, rocksdbBackgroundJobs);
+            stores.put(tp, store);
+            violationsMaps.put(tp, PartitionStateLoader.loadViolations(store));
+            // local IND contribution: distinct counts and shared-value counts
+            distinctMaps.put(tp, PartitionStateLoader.loadDistinct(store));
+            intersectionMaps.put(tp, PartitionStateLoader.loadIntersections(store));
+            fdViolationMaps.put(tp, PartitionStateLoader.loadFdViolations(store));
+            unreportedChanges.put(tp, new UnreportedChanges());
+            long storedOffset = store.readOffset();
+            if (storedOffset != StateStore.NO_OFFSET) {
+                consumer.seek(tp, storedOffset + 1);
+            }
+            reportSummary(tp, true);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to open state store at " + path, e);
         }
     }
 

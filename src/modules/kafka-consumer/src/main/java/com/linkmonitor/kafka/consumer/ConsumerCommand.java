@@ -1,11 +1,12 @@
 package com.linkmonitor.kafka.consumer;
 
+import com.beust.jcommander.IStringConverter;
 import com.beust.jcommander.JCommander;
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParameterException;
 
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Every setting of the consumer. Run with {@code --help} to list them. */
 public class ConsumerCommand {
@@ -13,21 +14,23 @@ public class ConsumerCommand {
     @Parameter(names = "--bootstrapServers", description = "Kafka bootstrap servers")
     String bootstrapServers = "localhost:9092";
 
-    @Parameter(names = "--groupId", description = "Kafka consumer group shared by all workers")
+    @Parameter(names = "--groupId", description = "Kafka consumer group the workers commit their offsets under")
     String groupId = "link-monitor-group";
-
-    @Parameter(names = "--name",
-            description = "Name of this consumer, different for every consumer in the group; this machine's "
-                    + "hostname if not given. Its workers join the group as <name>-<worker>of<threads>, so the "
-                    + "producer's --awaitConsumers can tell consumers apart and see when each has all of its "
-                    + "workers in")
-    String name;
 
     @Parameter(names = "--stateDir", description = "Directory for the RocksDB state, one store per topic partition")
     String stateDir = "./state";
 
-    @Parameter(names = "--threads", description = "Worker threads, each with its own Kafka consumer")
+    @Parameter(names = "--threads",
+            description = "Worker threads, each with its own Kafka consumer; no more start than there are partitions "
+                    + "to read")
     int threads = 2;
+
+    @Parameter(names = "--partitionRange", converter = PartitionRange.Converter.class,
+            description = "Partitions this consumer reads, as <first>-<last> (e.g. 0-7), of each topic it reads; "
+                    + "every partition if not given. Kafka never moves them to another consumer, since a partition's "
+                    + "state stays on the machine that read it: with consumers on several machines, give each its "
+                    + "own range, together covering every partition")
+    PartitionRange partitionRange;
 
     @Parameter(names = "--maxPollRecords",
             description = "Most records one poll hands a worker (Kafka's max.poll.records). Each poll's records are "
@@ -80,14 +83,25 @@ public class ConsumerCommand {
             jCommander.usage();
             System.exit(0);
         }
-        if (command.name == null) {
-            try {
-                command.name = InetAddress.getLocalHost().getHostName();
-            } catch (UnknownHostException e) {
-                System.out.println("Could not find this machine's hostname (" + e.getMessage() + "); pass --name");
-                System.exit(1);
+        return command;
+    }
+
+    /** Partitions first to last, both included. */
+    public record PartitionRange(int first, int last) {
+
+        /** Reads {@code <first>-<last>}, e.g. {@code 0-7}. */
+        public static class Converter implements IStringConverter<PartitionRange> {
+            private static final Pattern RANGE = Pattern.compile("(\\d+)-(\\d+)");
+
+            @Override
+            public PartitionRange convert(String value) {
+                Matcher m = RANGE.matcher(value);
+                if (!m.matches() || Integer.parseInt(m.group(1)) > Integer.parseInt(m.group(2))) {
+                    throw new ParameterException(
+                            "--partitionRange takes <first>-<last> with first <= last, e.g. 0-7, not \"" + value + "\"");
+                }
+                return new PartitionRange(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
             }
         }
-        return command;
     }
 }
