@@ -16,8 +16,12 @@ import org.junit.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static org.junit.Assert.assertEquals;
 
@@ -139,6 +143,63 @@ public class FdsHandlerTest {
                 assertEquals("\"a\" maps to bc and zz", 1, (int) violations.get(new FdPair(1, 0, 1)));
                 ctx.flush();
             }
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * Prefetching a poll's keys must not change the outcome. The second poll needs the first
+     * poll's flushed state, and inserts then deletes the same pair before moving on.
+     */
+    @Test
+    public void prefetchedPollsGiveTheSameStateAsUnprefetchedOnes() throws Exception {
+        List<List<FdRecord>> polls = List.of(
+                List.of(row(1, 0, "s", 1, "x", false),
+                        row(1, 0, "s", 1, "x", false)),
+                List.of(row(1, 0, "s", 1, "y", false),    // s now maps to x and y
+                        row(1, 0, "s", 1, "y", true),     // and back to just x
+                        row(1, 0, "s", 1, "z", false),    // s maps to x and z
+                        row(1, 0, "t", 1, "z", false)));
+
+        PollResult prefetched = process(polls, true);
+        PollResult unprefetched = process(polls, false);
+
+        assertEquals(unprefetched, prefetched);
+        assertEquals("s maps to x and z", 1, (int) prefetched.violations().get(new FdPair(1, 0, 1)));
+    }
+
+    /** FD violation counts, and every stored FD key with its count. */
+    private record PollResult(Map<FdPair, Integer> violations, Map<String, Integer> stored) {}
+
+    private static PollResult process(List<List<FdRecord>> polls, boolean prefetch) throws Exception {
+        StateStore store = new StateStore(Files.createTempDirectory("fd-prefetch-state-").toString());
+        Map<FdPair, Integer> violations = new HashMap<>();
+        FdsHandler handler = new FdsHandler();
+        try {
+            long offset = 0;
+            for (List<FdRecord> poll : polls) {
+                List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+                for (FdRecord message : poll) {
+                    records.add(new ConsumerRecord<>("debezium.fds", 0, offset++, "key", message.toByteArray()));
+                }
+                try (WriteContext ctx = new WriteContext(store, new ReadCache(100),
+                        new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                    if (prefetch) {
+                        handler.prepareBatch(records, ctx);
+                    }
+                    for (ConsumerRecord<String, byte[]> record : records) {
+                        handler.dispatch(record, ctx);
+                    }
+                    ctx.flush();
+                }
+            }
+            Map<String, Integer> stored = new TreeMap<>();
+            for (byte prefix : new byte[]{StateKeys.FD_PAIR_PREFIX, StateKeys.FD_DISTINCT_PREFIX}) {
+                store.scan(new byte[]{prefix}, new byte[]{(byte) (prefix + 1)},
+                        (key, value) -> stored.put(Arrays.toString(key), StateKeys.decodeInt(value)));
+            }
+            return new PollResult(new HashMap<>(violations), stored);
         } finally {
             store.close();
         }

@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -58,6 +59,7 @@ public class HandlerFactoryTest {
 
         assertNull(factory.getHandler(UCC_IND_TOPIC));
         assertTrue(factory.getHandler(FD_TOPIC) instanceof FdsHandler);
+        assertEquals(Set.of(FD_TOPIC), factory.topics());
     }
 
     @Test
@@ -85,6 +87,7 @@ public class HandlerFactoryTest {
     public void allTypesHandleBothTopics() throws Exception {
         HandlerFactory factory = new HandlerFactory(EnumSet.allOf(DependencyKind.class));
         assertNotNull(factory.getHandler(FD_TOPIC));
+        assertEquals(Set.of(UCC_IND_TOPIC, FD_TOPIC), factory.topics());
 
         Counts counts = feed(factory, "x", "x");
 

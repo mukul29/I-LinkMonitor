@@ -9,6 +9,7 @@ import org.rocksdb.WriteBatch;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -77,6 +78,20 @@ public final class WriteContext implements AutoCloseable {
         return value;
     }
 
+    /**
+     * Reads keys straight from RocksDB, bypassing the read cache, for keyspaces that keep their
+     * own view of this batch's writes (see FdsWriteContext). Writes staged in this batch are not
+     * visible here until {@link #flush}.
+     */
+    public List<byte[]> multiGetUncached(List<byte[]> keys) throws RocksDBException {
+        return store.multiGet(keys);
+    }
+
+    /** Single-key form of {@link #multiGetUncached}. */
+    public byte[] getUncached(byte[] key) throws RocksDBException {
+        return store.get(key);
+    }
+
     /** Scans a key range via the backing StateStore. */
     public void scan(
             byte[] fromKey,
@@ -120,7 +135,8 @@ public final class WriteContext implements AutoCloseable {
     /**
      * Stage a write without populating the read cache, for keyspaces that are never read back
      * through {@link #get}. Caching those would only evict the count keys the cache exists to
-     * serve — IND stages every membership, distinct and intersection write this way.
+     * serve — IND stages every membership, distinct and intersection write this way, and FD
+     * every write, since it reads through its own per-batch view instead.
      */
     public void putUncached(byte[] key, byte[] value) throws RocksDBException {
         batch.put(key, value);

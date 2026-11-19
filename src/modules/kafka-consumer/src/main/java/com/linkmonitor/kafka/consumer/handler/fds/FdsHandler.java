@@ -8,36 +8,55 @@ import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.rocksdb.RocksDBException;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
- * Handles incoming FdRecord messages from the "debezium.fds" topic and maintains
- * a single RocksDB bucket of co-occurrence counts (prefix 0x06).
+ * Handles FdRecord messages from the "debezium.fds" topic. Each message is one row seen from
+ * one left-hand column: its lhsValue plus the row's value in every other column. For every
+ * directed pair (lhsColId -> rhsColId) the row adds or removes one occurrence of
+ * (lhsValue, rhsValue); {@link FdsWriteContext} keeps the counts and the FD violations.
  *
- * For every message, for every directed pair (lhsColId -> rhsColId), we store:
- *   Key:   [fileId, lhsColId, rhsColId, lhsValue]
- *   Value: { rhsValue -> count_of_rows_with_this_combination }
- *
- * On insert (isDelete=false): increment count for each (rhsColId, rhsValue) pair.
- * On delete (isDelete=true):  decrement count, remove entry if 0, delete key if map empty.
- *
- * Example — dataset xyz.csv:
- *   A, B, C
- *   s, x, i      → inserts: A->B: s:{x:1}, A->C: s:{i:1}, B->A: x:{s:1}, ...
- *   s, x, u      → inserts: A->B: s:{x:2}, A->C: s:{i:1, u:1}, ...
- *   d, y, a      → inserts: A->B: d:{y:1}, A->C: d:{a:1}, ...
- *   d, h, a      → inserts: A->B: d:{y:1, h:1}, A->C: d:{a:2}, ...
- *   s, x, j      → inserts: A->B: s:{x:3}, A->C: s:{i:1, u:1, j:1}, ...
- *
- * FD check: A->B for "s" → map = {x:3} → size=1 → VALID
- *           A->C for "s" → map = {i:1, u:1, j:1} → size=3 → VIOLATED
- *           A->B for "d" → map = {y:1, h:1} → size=2 → VIOLATED
+ * Example — dataset xyz.csv, FD candidate A -> B:
+ *   s, x   → (s, x) seen once; s maps to 1 B value
+ *   s, x   → (s, x) seen twice; still 1 B value
+ *   s, y   → (s, y) seen once; s maps to 2 B values → A -> B violated for "s"
  */
 public class FdsHandler extends TopicHandler<FdRecord> {
 
     @Override
     protected FdRecord parse(byte[] bytes) throws InvalidProtocolBufferException {
         return FdRecord.parseFrom(bytes);
+    }
+
+    /**
+     * Looks up every pair and distinct count the poll's records can touch, in one RocksDB call.
+     * Most pairs in a poll are new, so their distinct counts are needed too and are fetched up
+     * front rather than in a second round.
+     */
+    @Override
+    public void prepareBatch(List<ConsumerRecord<String, byte[]>> records, WriteContext ctx) {
+        List<byte[]> keys = new ArrayList<>();
+        for (ConsumerRecord<String, byte[]> record : records) {
+            FdRecord msg;
+            try {
+                msg = FdRecord.parseFrom(record.value());
+            } catch (InvalidProtocolBufferException e) {
+                continue;   // dispatch() reports it when the record is handled
+            }
+            for (Map.Entry<Integer, String> rhs : msg.getRhsColumnsMap().entrySet()) {
+                keys.add(FdsKeys.pairKey(msg.getFileId(), msg.getLhsColumnId(), rhs.getKey(),
+                        msg.getLhsValue(), rhs.getValue()));
+                keys.add(FdsKeys.distinctKey(msg.getFileId(), msg.getLhsColumnId(), rhs.getKey(),
+                        msg.getLhsValue()));
+            }
+        }
+        try {
+            ctx.fds().prefetch(keys);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("FdsHandler: RocksDB prefetch failed", e);
+        }
     }
 
     @Override
@@ -53,7 +72,6 @@ public class FdsHandler extends TopicHandler<FdRecord> {
         try {
             FdsWriteContext fds = ctx.fds();
 
-            // For each RHS column in this message, update the co-occurrence count map
             for (Map.Entry<Integer, String> rhs : rhsColumns.entrySet()) {
                 int rhsColId = rhs.getKey();
                 String rhsValue = rhs.getValue();

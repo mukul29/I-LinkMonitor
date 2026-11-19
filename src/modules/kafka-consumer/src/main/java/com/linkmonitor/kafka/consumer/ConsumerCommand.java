@@ -19,6 +19,18 @@ public class ConsumerCommand {
     @Parameter(names = "--threads", description = "Worker threads, each with its own Kafka consumer")
     int threads = 2;
 
+    @Parameter(names = "--rocksdbBackgroundJobs",
+            description = "RocksDB flushes and compactions that may run at once (max_background_jobs): a quarter "
+                    + "of them, at least 1, are flushes and the rest compactions. Every state store uses this "
+                    + "value, and their threads are one pool shared by the whole process: 8 means 2 flush "
+                    + "and 6 compaction threads in total")
+    int rocksdbBackgroundJobs = 8;
+
+    @Parameter(names = "--rocksdbStatsInterval",
+            description = "Print RocksDB statistics for each state store this often, in seconds; 0 turns them off. "
+                    + "Collecting them costs a few percent of throughput")
+    int rocksdbStatsInterval = 0;
+
     @Parameter(names = "--masterHost", description = "Host of the master's gRPC server, which receives partition summaries")
     String masterHost = "localhost";
 

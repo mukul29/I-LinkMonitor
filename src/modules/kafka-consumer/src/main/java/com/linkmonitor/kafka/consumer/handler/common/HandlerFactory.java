@@ -44,4 +44,9 @@ public final class HandlerFactory {
     public TopicHandler<?> getHandler(String topic) {
         return handlers.get(topic);
     }
+
+    /** The topics that have a handler, which are the only ones the workers subscribe to. */
+    public Set<String> topics() {
+        return handlers.keySet();
+    }
 }

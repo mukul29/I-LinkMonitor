@@ -3,6 +3,8 @@ package com.linkmonitor.kafka.consumer.handler.common;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
+import java.util.List;
+
 /**
  * One handler per topic. Each implementation owns its own {@code byte[] -> T} parser,
  * so the consumer can stay a single {@code KafkaConsumer<String, byte[]>} while
@@ -15,6 +17,14 @@ public abstract class TopicHandler<T> {
 
     /** Act on the parsed record; stage any state mutations into {@code ctx}. */
     protected abstract void handle(ConsumerRecord<String, T> record, WriteContext ctx);
+
+    /**
+     * Called once with all of a partition's records from one poll, before any of them is
+     * dispatched, so a handler can look up the state they will touch in one go. Does nothing
+     * unless a handler overrides it.
+     */
+    public void prepareBatch(List<ConsumerRecord<String, byte[]>> records, WriteContext ctx) {
+    }
 
     /** Called by the consumer dispatch loop; bridges raw bytes to the typed handle(). */
     public final void dispatch(ConsumerRecord<String, byte[]> raw, WriteContext ctx) {

@@ -53,12 +53,17 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
     private final HandlerFactory handlers;
+    private final int rocksdbBackgroundJobs;
+    private final int rocksdbStatsIntervalSeconds;   // 0 = no RocksDB statistics
 
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
                           String stateDir, List<String> topics,
-                          String masterHost, int masterPort, HandlerFactory handlers) {
+                          String masterHost, int masterPort, HandlerFactory handlers,
+                          int rocksdbBackgroundJobs, int rocksdbStatsIntervalSeconds) {
         this.workerId = workerId;
         this.handlers = handlers;
+        this.rocksdbBackgroundJobs = rocksdbBackgroundJobs;
+        this.rocksdbStatsIntervalSeconds = rocksdbStatsIntervalSeconds;
         this.stateDir = stateDir;
         this.topics = topics;
 
@@ -75,7 +80,6 @@ public final class ConsumerWorker implements Runnable {
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
                 "org.apache.kafka.clients.consumer.RangeAssignor");
-
         this.consumer = new KafkaConsumer<>(props);
         // TODO: better to move everything to docker and have its own internal network handle everything
         this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
@@ -91,6 +95,9 @@ public final class ConsumerWorker implements Runnable {
     public void run() {
         ConsumerMetricsReporter metricsReporter =
                 new ConsumerMetricsReporter(consumer, Duration.ofSeconds(5), "worker-" + workerId);
+        RocksDbStatsReporter rocksdbStats = rocksdbStatsIntervalSeconds > 0
+                ? new RocksDbStatsReporter(Duration.ofSeconds(rocksdbStatsIntervalSeconds))
+                : null;
 
         try {
             consumer.subscribe(topics, new ConsumerRebalanceListener() {
@@ -99,7 +106,8 @@ public final class ConsumerWorker implements Runnable {
                     for (TopicPartition tp : partitions) {
                         String path = stateDir + "/" + tp.topic() + "-" + tp.partition();
                         try {
-                            StateStore store = new StateStore(path);
+                            StateStore store = new StateStore(path, rocksdbStatsIntervalSeconds > 0,
+                                    rocksdbBackgroundJobs);
                             stores.put(tp, store);
                             violationsMaps.put(tp, PartitionStateLoader.loadViolations(store));
                             // local IND contribution: distinct counts and shared-value counts
@@ -159,8 +167,12 @@ public final class ConsumerWorker implements Runnable {
                             violationsMaps.get(tp),
                             distinctMaps.get(tp), intersectionMaps.get(tp),
                             fdViolationMaps.get(tp))) {
+                        // All of a partition's records share its topic, so one handler serves them.
+                        TopicHandler<?> handler = handlers.getHandler(tp.topic());
+                        if (handler != null) {
+                            handler.prepareBatch(partRecords, ctx);
+                        }
                         for (ConsumerRecord<String, byte[]> record : partRecords) {
-                            TopicHandler<?> handler = handlers.getHandler(record.topic());
                             if (handler != null) {
                                 handler.dispatch(record, ctx);
                             }
@@ -200,6 +212,9 @@ public final class ConsumerWorker implements Runnable {
                 }
 
                 metricsReporter.maybeLog();
+                if (rocksdbStats != null) {
+                    rocksdbStats.maybeLog(stores);
+                }
             }
 
         } finally {
