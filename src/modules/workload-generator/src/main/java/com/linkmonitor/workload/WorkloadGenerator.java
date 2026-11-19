@@ -248,6 +248,6 @@ public class WorkloadGenerator {
         System.out.printf("  operations   : %,d  (%,d inserts | %,d deletes)%n",
                 totalInserts + totalDeletes, totalInserts, totalDeletes);
         System.out.printf("  elapsed      : %.1f s%n", seconds);
-        System.out.printf("%nReplay it with: mvn exec:java -Dexec.mainClass=com.linkmonitor.kafka.producer.Producer -DdataDir=%s%n", output);
+        System.out.printf("%nReplay it from src/modules/kafka-producer with: java -jar target/producer.jar --dataDir %s%n", output);
     }
 }
