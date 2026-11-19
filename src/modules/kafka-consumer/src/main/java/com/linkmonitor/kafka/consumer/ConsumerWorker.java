@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 
@@ -56,6 +57,13 @@ public final class ConsumerWorker implements Runnable {
     private final HandlerFactory handlers;
     private final int rocksdbBackgroundJobs;
     private final int rocksdbStatsIntervalSeconds;   // 0 = no RocksDB statistics
+
+    // Read by Consumer's monitor: polls in a row that brought nothing while none of this worker's
+    // partitions had lag, and when this worker first received records and last finished
+    // processing them, in epoch millis (0 until it has). Only this worker's thread writes them.
+    private volatile int caughtUpPolls;
+    private volatile long firstRecordMillis;
+    private volatile long lastRecordMillis;
 
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
                           String stateDir, List<TopicPartition> partitions,
@@ -93,6 +101,21 @@ public final class ConsumerWorker implements Runnable {
         consumer.wakeup();
     }
 
+    /** Polls in a row that brought nothing while none of this worker's partitions had lag. */
+    public int caughtUpPolls() {
+        return caughtUpPolls;
+    }
+
+    /** When this worker first received records, in epoch millis; 0 until it has. */
+    public long firstRecordMillis() {
+        return firstRecordMillis;
+    }
+
+    /** When this worker last finished processing records, in epoch millis; 0 until it has. */
+    public long lastRecordMillis() {
+        return lastRecordMillis;
+    }
+
     @Override
     public void run() {
         ConsumerMetricsReporter metricsReporter =
@@ -117,6 +140,9 @@ public final class ConsumerWorker implements Runnable {
                     records = consumer.poll(Duration.ofMillis(500));
                 } catch (WakeupException e) {
                     break;
+                }
+                if (!records.isEmpty() && firstRecordMillis == 0) {
+                    firstRecordMillis = System.currentTimeMillis();
                 }
 
                 Map<TopicPartition, OffsetAndMetadata> commitMap = new HashMap<>();
@@ -167,6 +193,12 @@ public final class ConsumerWorker implements Runnable {
                     });
                 }
                 reportDue(commitMap.keySet());
+                if (records.isEmpty()) {
+                    caughtUpPolls = noLag() ? caughtUpPolls + 1 : 0;
+                } else {
+                    lastRecordMillis = System.currentTimeMillis();
+                    caughtUpPolls = 0;
+                }
 
                 metricsReporter.maybeLog();
                 if (rocksdbStats != null) {
@@ -181,6 +213,21 @@ public final class ConsumerWorker implements Runnable {
             summaryClient.closeQuietly();
             consumer.close();
         }
+    }
+
+    /**
+     * Whether every partition of this worker is known to have nothing left to read. The lag comes
+     * from the log end offset of the last fetch, so it costs no request, and is unknown until a
+     * partition's first fetch returns.
+     */
+    private boolean noLag() {
+        for (TopicPartition tp : partitions) {
+            OptionalLong lag = consumer.currentLag(tp);
+            if (lag.isEmpty() || lag.getAsLong() > 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

@@ -32,6 +32,17 @@ public class ConsumerCommand {
                     + "own range, together covering every partition")
     PartitionRange partitionRange;
 
+    @Parameter(names = "--stopWhenCaughtUp",
+            description = "Stop once every worker has caught up: --caughtUpPolls polls in a row brought it nothing "
+                    + "and left none of its partitions with lag. Counting starts with the first record received, "
+                    + "so a consumer started before the producer waits for data")
+    boolean stopWhenCaughtUp;
+
+    @Parameter(names = "--caughtUpPolls",
+            description = "Polls in a row with nothing new and no lag after which --stopWhenCaughtUp counts a worker "
+                    + "as caught up. A poll that finds nothing waits up to 500 ms, so 10 is about 5 s")
+    int caughtUpPolls = 10;
+
     @Parameter(names = "--maxPollRecords",
             description = "Most records one poll hands a worker (Kafka's max.poll.records). Each poll's records are "
                     + "looked up in one RocksDB call and written in one batch, and then committed and reported, so "
@@ -74,6 +85,9 @@ public class ConsumerCommand {
                 .build();
         try {
             jCommander.parse(args);
+            if (command.caughtUpPolls < 1) {
+                throw new ParameterException("--caughtUpPolls must be at least 1");
+            }
         } catch (ParameterException e) {
             System.out.println("Could not parse args: " + e.getMessage());
             jCommander.usage();

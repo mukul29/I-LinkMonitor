@@ -7,6 +7,9 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.TopicPartition;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -23,7 +26,14 @@ public class Consumer {
     // waits up to 30 s by default.
     private static final long SHUTDOWN_TIMEOUT_MS = 40_000;
 
+    // How often main checks on the workers.
+    private static final long MONITOR_INTERVAL_MS = 500;
+
+    private static final DateTimeFormatter CLOCK =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
+
     public static void main(String[] args) throws InterruptedException {
+        long startMillis = System.currentTimeMillis();
         ConsumerCommand command = ConsumerCommand.parse(args);
 
         // The producer chooses which dependency types the run profiles and registers that
@@ -58,7 +68,7 @@ public class Consumer {
 
         // The JVM exits as soon as this hook returns, so it waits for the workers to finish:
         // each then reports what the master hasn't seen yet and closes its RocksDB stores and
-        // its Kafka consumer.
+        // its Kafka consumer. Runs on Ctrl+C and on --stopWhenCaughtUp alike.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             for (ConsumerWorker w : workers) w.requestStop();
             long deadline = System.currentTimeMillis() + SHUTDOWN_TIMEOUT_MS;
@@ -72,18 +82,61 @@ public class Consumer {
                     return;
                 }
             }
+            printTimes(workers, startMillis);
         }));
 
         threads.forEach(Thread::start);
+        monitor(command, workers, threads, startMillis);
+    }
 
-        for (Thread t : threads) {
-            try {
-                t.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+    /**
+     * Waits for the workers, logging when the first record arrives. With --stopWhenCaughtUp,
+     * exits once records have arrived and every worker has had --caughtUpPolls polls in a row with
+     * nothing new and no lag; the exit runs the shutdown hook, as Ctrl+C does.
+     */
+    private static void monitor(ConsumerCommand command, List<ConsumerWorker> workers, List<Thread> threads,
+                                long startMillis) throws InterruptedException {
+        boolean firstLogged = false;
+        while (threads.stream().anyMatch(Thread::isAlive)) {
+            long first = firstRecordMillis(workers);
+            if (first > 0 && !firstLogged) {
+                System.out.printf("[consumer] first record received at %s, %.1f s after start%n",
+                        CLOCK.format(Instant.ofEpochMilli(first)), (first - startMillis) / 1000.0);
+                firstLogged = true;
             }
+            if (command.stopWhenCaughtUp && first > 0
+                    && workers.stream().allMatch(w -> w.caughtUpPolls() >= command.caughtUpPolls)) {
+                System.out.printf("[consumer] every worker caught up for %d polls; stopping%n", command.caughtUpPolls);
+                System.exit(0);
+            }
+            Thread.sleep(MONITOR_INTERVAL_MS);
         }
+    }
+
+    /**
+     * Logs when the first record was received, the last one processed and the consumer exited,
+     * and how long consuming took: first record to last, which leaves out waiting for data before
+     * and the caught-up polls after, and start to exit.
+     */
+    private static void printTimes(List<ConsumerWorker> workers, long startMillis) {
+        long exit = System.currentTimeMillis();
+        long first = firstRecordMillis(workers);
+        long last = workers.stream().mapToLong(ConsumerWorker::lastRecordMillis).max().orElse(0);
+        if (first == 0) {
+            System.out.printf("[consumer] no records received; exit at %s, %.1f s after start%n",
+                    CLOCK.format(Instant.ofEpochMilli(exit)), (exit - startMillis) / 1000.0);
+            return;
+        }
+        System.out.printf("[consumer] first record received at %s, last processed at %s, exit at %s%n",
+                CLOCK.format(Instant.ofEpochMilli(first)), CLOCK.format(Instant.ofEpochMilli(last)),
+                CLOCK.format(Instant.ofEpochMilli(exit)));
+        System.out.printf("[consumer] %.1f s from first record to last; %.1f s from start to exit%n",
+                (last - first) / 1000.0, (exit - startMillis) / 1000.0);
+    }
+
+    /** When the first worker to receive records did, in epoch millis; 0 until one has. */
+    private static long firstRecordMillis(List<ConsumerWorker> workers) {
+        return workers.stream().mapToLong(ConsumerWorker::firstRecordMillis).filter(t -> t > 0).min().orElse(0);
     }
 
     /**
