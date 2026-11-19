@@ -25,7 +25,7 @@ import java.util.Map;
  * violating the FD, which moves the pair's violation count. Every update reads and writes at
  * most two small keys, however many rhsValues an lhsValue has. See {@link FdsKeys}.
  *
- * Counts are read and written through this batch's own map instead of the shared read cache.
+ * Counts are read and written through this batch's own map.
  * {@link #prefetch} loads every key a poll will touch with one RocksDB multiGet; updates then
  * read and write the map, and also stage each write into the batch for flush(). A key that
  * wasn't prefetched is read from RocksDB on first use; anything this batch has already written
@@ -60,7 +60,7 @@ public final class FdsWriteContext {
         if (toLoad.isEmpty()) return;
 
         List<BytesKey> loadKeys = new ArrayList<>(toLoad.keySet());
-        List<byte[]> values = ctx.multiGetUncached(new ArrayList<>(toLoad.values()));
+        List<byte[]> values = ctx.multiGet(new ArrayList<>(toLoad.values()));
         for (int i = 0; i < loadKeys.size(); i++) {
             counts.put(loadKeys.get(i), StateKeys.decodeInt(values.get(i)));
         }
@@ -114,7 +114,7 @@ public final class FdsWriteContext {
     private int count(BytesKey key) throws RocksDBException {
         Integer known = counts.get(key);
         if (known != null) return known;
-        int stored = StateKeys.decodeInt(ctx.getUncached(key.bytes()));
+        int stored = StateKeys.decodeInt(ctx.get(key.bytes()));
         counts.put(key, stored);
         return stored;
     }
@@ -123,9 +123,9 @@ public final class FdsWriteContext {
     private void setCount(BytesKey key, int value) throws RocksDBException {
         counts.put(key, value);
         if (value == 0) {
-            ctx.deleteUncached(key.bytes());
+            ctx.delete(key.bytes());
         } else {
-            ctx.putUncached(key.bytes(), StateKeys.encodeInt(value));
+            ctx.put(key.bytes(), StateKeys.encodeInt(value));
         }
     }
 
@@ -137,6 +137,6 @@ public final class FdsWriteContext {
         int updated = Math.max(0, violations.getOrDefault(pair, 0) + (isViolated ? 1 : -1));
         violations.put(pair, updated);
         // Only read back by the startup scan in PartitionStateLoader, never through get().
-        ctx.putUncached(StateKeys.fdViolationKey(fileId, lhsColId, rhsColId), StateKeys.encodeInt(updated));
+        ctx.put(StateKeys.fdViolationKey(fileId, lhsColId, rhsColId), StateKeys.encodeInt(updated));
     }
 }

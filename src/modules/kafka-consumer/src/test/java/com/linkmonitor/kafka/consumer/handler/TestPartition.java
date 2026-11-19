@@ -5,7 +5,6 @@ import com.linkmonitor.kafka.consumer.handler.common.CompositeTopicHandler;
 import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
-import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 
@@ -42,7 +41,7 @@ final class TestPartition implements AutoCloseable {
     TestPartition(TopicHandler<InvertedIndexDelta>... handlers) throws IOException, RocksDBException {
         this.store = new StateStore(
                 Files.createTempDirectory("ind-test-").toAbsolutePath().toString());
-        this.ctx = new WriteContext(store, new ReadCache(1000), violations, distinct, intersection);
+        this.ctx = new WriteContext(store, violations, distinct, intersection);
         this.handler = new CompositeTopicHandler((TopicHandler[]) handlers);
     }
 

@@ -2,9 +2,10 @@ package com.linkmonitor.kafka.consumer.handler.ucc;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.handler.common.FrequencyTransition;
+import com.linkmonitor.kafka.consumer.handler.common.FrequencyWriteContext;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
-import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.rocksdb.RocksDBException;
@@ -23,25 +24,23 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
     public void handle(ConsumerRecord<String, InvertedIndexDelta> record, WriteContext ctx) {
         InvertedIndexDelta msg = record.value();
         int fileId = msg.getFileId();
-        String value = msg.getValue();
         Map<Long, Integer> violations = ctx.violations();
+        FrequencyWriteContext counts = ctx.frequencies();
 
         for (Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
             int columnId = entry.getKey();
 
             long packed = StateKeys.packId(fileId, columnId);
 
-            byte[] countKey = StateKeys.countKey(fileId, columnId, value);
-
             try {
-                // The authoritative frequency has already been updated by FrequencyProcessor and
-                // recorded into the WriteContext. Consume that recorded transition instead of
+                // The authoritative frequency has already been updated by FrequencyProcessor,
+                // which kept this message's transition per column. Consume it instead of
                 // reading and updating the count again.
-                FrequencyTransition t = Objects.requireNonNull(ctx.getTransition(countKey),
-                        "Expected FrequencyTransition for count key");
+                FrequencyTransition t = Objects.requireNonNull(counts.transition(columnId),
+                        "Expected FrequencyTransition for column " + columnId);
 
-                int oldCount = t.oldCount;
-                int newCount = t.newCount;
+                int oldCount = t.oldCount();
+                int newCount = t.newCount();
 
                 Integer current = violations.get(packed);
                 int oldViolations = current == null ? 0 : current;

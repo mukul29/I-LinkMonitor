@@ -40,7 +40,8 @@ public class Consumer {
         for (int i = 0; i < numThreads; i++) {
             ConsumerWorker worker = new ConsumerWorker(i, command.bootstrapServers, command.groupId,
                     command.stateDir, topics, command.masterHost, command.masterPort, handlers,
-                    command.rocksdbBackgroundJobs, command.rocksdbStatsInterval);
+                    command.maxPollRecords, command.reportInterval, command.rocksdbBackgroundJobs,
+                    command.rocksdbStatsInterval);
             workers.add(worker);
             threads.add(new Thread(worker, "consumer-worker-" + i));
         }

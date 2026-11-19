@@ -21,7 +21,6 @@
         <maven-jar-plugin.version>3.4.1</maven-jar-plugin.version>
         <protobuf-maven-plugin.version>0.6.1</protobuf-maven-plugin.version>
         <rocksdb.version>9.11.2</rocksdb.version>
-        <caffeine.version>3.2.4</caffeine.version>
         <maven-shade-plugin.version>3.5.3</maven-shade-plugin.version>
         <build-helper-maven-plugin.version>3.6.1</build-helper-maven-plugin.version>
         <lombok.version>1.18.48</lombok.version>
@@ -75,11 +74,6 @@
             <groupId>org.rocksdb</groupId>
             <artifactId>rocksdbjni</artifactId>
             <version>${rocksdb.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.github.ben-manes.caffeine</groupId>
-            <artifactId>caffeine</artifactId>
-            <version>${caffeine.version}</version>
         </dependency>
         <dependency>
             <groupId>junit</groupId>

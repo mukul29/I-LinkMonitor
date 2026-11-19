@@ -30,9 +30,8 @@ import java.util.Map;
  * batch but not yet flushed. Outliving the batch, or being shared across partitions, would
  * make that overlay describe writes that are already durable or belong to another store.
  *
- * No IND keyspace is read back through {@link WriteContext#get} — the counters are served
- * from memory and membership from the scan — so all of them stage past the read cache,
- * leaving it to the count keys it exists for.
+ * No IND keyspace is read back through {@link WriteContext#get}: the counters are served from
+ * memory and membership from the scan.
  */
 public final class IndWriteContext {
 
@@ -90,13 +89,13 @@ public final class IndWriteContext {
 
     /** Records that {@code value} is present in {@code attr}. */
     public void addMembership(String value, long attr) throws RocksDBException {
-        ctx.putUncached(StateKeys.membershipKey(value, attr), PRESENT);
+        ctx.put(StateKeys.membershipKey(value, attr), PRESENT);
         overlay.computeIfAbsent(value, v -> new HashMap<>()).put(attr, Boolean.TRUE);
     }
 
     /** Records that {@code value} is no longer present in {@code attr}. */
     public void removeMembership(String value, long attr) throws RocksDBException {
-        ctx.deleteUncached(StateKeys.membershipKey(value, attr));
+        ctx.delete(StateKeys.membershipKey(value, attr));
         overlay.computeIfAbsent(value, v -> new HashMap<>()).put(attr, Boolean.FALSE);
     }
 
@@ -104,7 +103,7 @@ public final class IndWriteContext {
     public void adjustDistinct(long attr, int delta) throws RocksDBException {
         int updated = Math.max(0, distinct.getOrDefault(attr, 0) + delta);
         distinct.put(attr, updated);
-        ctx.putUncached(StateKeys.distinctKey(attr), StateKeys.encodeInt(updated));
+        ctx.put(StateKeys.distinctKey(attr), StateKeys.encodeInt(updated));
     }
 
     /** Applies delta to how many values {@code a} and {@code b} share, floored at 0. */
@@ -112,7 +111,7 @@ public final class IndWriteContext {
         AttrPair pair = AttrPair.of(a, b);
         int updated = Math.max(0, intersection.getOrDefault(pair, 0) + delta);
         intersection.put(pair, updated);
-        ctx.putUncached(StateKeys.intersectionKey(pair.smaller(), pair.larger()),
+        ctx.put(StateKeys.intersectionKey(pair.smaller(), pair.larger()),
                         StateKeys.encodeInt(updated));
     }
 }

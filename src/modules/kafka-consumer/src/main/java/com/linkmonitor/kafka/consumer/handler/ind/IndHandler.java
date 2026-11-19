@@ -2,9 +2,10 @@ package com.linkmonitor.kafka.consumer.handler.ind;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.linkmonitor.kafka.consumer.LinkEventProto.InvertedIndexDelta;
+import com.linkmonitor.kafka.consumer.handler.common.FrequencyTransition;
+import com.linkmonitor.kafka.consumer.handler.common.FrequencyWriteContext;
 import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
-import com.linkmonitor.kafka.consumer.store.FrequencyTransition;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 
 import it.unimi.dsi.fastutil.longs.LongIterator;
@@ -52,16 +53,17 @@ public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
         LongSet enters = new LongOpenHashSet();
         LongSet leaves = new LongOpenHashSet();
+        FrequencyWriteContext counts = ctx.frequencies();
 
         for (Map.Entry<Integer, Integer> entry : msg.getColumnDeltasMap().entrySet()) {
             long attr = StateKeys.packId(fileId, entry.getKey());
-            // FrequencyProcessor already recorded the transition into ctx.
-            FrequencyTransition t = ctx.getTransition(StateKeys.countKey(attr, value));
+            // FrequencyProcessor already kept this message's transition per column.
+            FrequencyTransition t = counts.transition(entry.getKey());
             if (t == null) continue; // defensive
 
-            if (t.oldCount <= 0 && t.newCount > 0) {
+            if (t.oldCount() <= 0 && t.newCount() > 0) {
                 enters.add(attr);
-            } else if (t.oldCount > 0 && t.newCount <= 0) {
+            } else if (t.oldCount() > 0 && t.newCount() <= 0) {
                 leaves.add(attr);
             }
             // 1<->2, 2<->1, 0->0: no membership change, nothing to do.

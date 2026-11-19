@@ -19,6 +19,18 @@ public class ConsumerCommand {
     @Parameter(names = "--threads", description = "Worker threads, each with its own Kafka consumer")
     int threads = 2;
 
+    @Parameter(names = "--maxPollRecords",
+            description = "Most records one poll hands a worker (Kafka's max.poll.records). Each poll's records are "
+                    + "looked up in one RocksDB call and written in one batch, and then committed and reported, so "
+                    + "larger polls spread those fixed costs over more records")
+    int maxPollRecords = 500;
+
+    @Parameter(names = "--reportInterval",
+            description = "Most often, in milliseconds, a partition's state is reported to the master while data "
+                    + "keeps arriving; a partition that has caught up is reported at once. Each report holds the "
+                    + "partition's full counts, so the ones skipped in between lose nothing")
+    int reportInterval = 500;
+
     @Parameter(names = "--rocksdbBackgroundJobs",
             description = "RocksDB flushes and compactions that may run at once (max_background_jobs): a quarter "
                     + "of them, at least 1, are flushes and the rest compactions. Every state store uses this "

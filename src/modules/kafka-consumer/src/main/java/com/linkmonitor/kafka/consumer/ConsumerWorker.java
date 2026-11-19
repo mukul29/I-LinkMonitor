@@ -5,10 +5,8 @@ import com.linkmonitor.kafka.consumer.handler.common.PartitionStateLoader;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.FdPair;
-import com.linkmonitor.kafka.consumer.store.ReadCache;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
-import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -24,20 +22,22 @@ import org.rocksdb.RocksDBException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * One consumer instance in the group: owns a KafkaConsumer, its assigned partitions'
- * state stores, violation maps, and read caches. Run on a dedicated thread.
+ * state stores and violation maps. Run on a dedicated thread.
  *
  * Stop by calling {@link #requestStop()} from any thread — the worker exits cleanly
  * on its next poll cycle and closes its RocksDB stores.
  */
 public final class ConsumerWorker implements Runnable {
 
-    private static final int READ_CACHE_MAX_ENTRIES = 1_000_000;
     private static final int EMPTY_POLLS_ALERT_LIMIT = 5;
 
     private final int workerId;
@@ -50,8 +50,12 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, Map<Long, Integer>> distinctMaps = new HashMap<>();
     private final Map<TopicPartition, Map<AttrPair, Integer>> intersectionMaps = new HashMap<>();
     private final Map<TopicPartition, Map<FdPair, Integer>> fdViolationMaps = new HashMap<>();
-    private final Map<TopicPartition, ReadCache> readCaches = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
+    // Partitions whose state changed since their last report to the master, and when each
+    // partition was last reported.
+    private final Set<TopicPartition> unreported = new HashSet<>();
+    private final Map<TopicPartition, Long> lastReportNanos = new HashMap<>();
+    private final long reportIntervalNanos;
     private final HandlerFactory handlers;
     private final int rocksdbBackgroundJobs;
     private final int rocksdbStatsIntervalSeconds;   // 0 = no RocksDB statistics
@@ -59,9 +63,11 @@ public final class ConsumerWorker implements Runnable {
     public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
                           String stateDir, List<String> topics,
                           String masterHost, int masterPort, HandlerFactory handlers,
-                          int rocksdbBackgroundJobs, int rocksdbStatsIntervalSeconds) {
+                          int maxPollRecords, int reportIntervalMs, int rocksdbBackgroundJobs,
+                          int rocksdbStatsIntervalSeconds) {
         this.workerId = workerId;
         this.handlers = handlers;
+        this.reportIntervalNanos = Duration.ofMillis(reportIntervalMs).toNanos();
         this.rocksdbBackgroundJobs = rocksdbBackgroundJobs;
         this.rocksdbStatsIntervalSeconds = rocksdbStatsIntervalSeconds;
         this.stateDir = stateDir;
@@ -80,6 +86,7 @@ public final class ConsumerWorker implements Runnable {
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
                 "org.apache.kafka.clients.consumer.RangeAssignor");
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, maxPollRecords);
         this.consumer = new KafkaConsumer<>(props);
         // TODO: better to move everything to docker and have its own internal network handle everything
         this.summaryClient = new PartitionSummaryClient(masterHost, masterPort);
@@ -114,7 +121,6 @@ public final class ConsumerWorker implements Runnable {
                             distinctMaps.put(tp, PartitionStateLoader.loadDistinct(store));
                             intersectionMaps.put(tp, PartitionStateLoader.loadIntersections(store));
                             fdViolationMaps.put(tp, PartitionStateLoader.loadFdViolations(store));
-                            readCaches.put(tp, new ReadCache(READ_CACHE_MAX_ENTRIES));
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
                                 consumer.seek(tp, storedOffset + 1);
@@ -129,12 +135,17 @@ public final class ConsumerWorker implements Runnable {
                 @Override
                 public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
                     for (TopicPartition tp : partitions) {
+                        // The next owner reports from the same store, but send what this worker
+                        // has applied now rather than leave the master behind until then.
+                        if (unreported.remove(tp)) {
+                            reportQuietly(tp);
+                        }
+                        lastReportNanos.remove(tp);
                         StateStore store = stores.remove(tp);
                         violationsMaps.remove(tp);
                         distinctMaps.remove(tp);
                         intersectionMaps.remove(tp);
                         fdViolationMaps.remove(tp);
-                        readCaches.remove(tp);
                         if (store != null) {
                             store.close();
                         }
@@ -163,7 +174,7 @@ public final class ConsumerWorker implements Runnable {
                         continue;
                     }
 
-                    try (WriteContext ctx = new WriteContext(store, readCaches.get(tp),
+                    try (WriteContext ctx = new WriteContext(store,
                             violationsMaps.get(tp),
                             distinctMaps.get(tp), intersectionMaps.get(tp),
                             fdViolationMaps.get(tp))) {
@@ -188,28 +199,19 @@ public final class ConsumerWorker implements Runnable {
                 }
 
                 if (!commitMap.isEmpty()) {
-                    try {
-                        consumer.commitSync(commitMap);
-                    } catch (CommitFailedException e) {
-                        System.err.printf("[worker-%d] Kafka commit failed (rebalance): %s%n",
-                                workerId, e.getMessage());
-                    } catch (WakeupException e) {
-                        // A stop request can land here instead of in poll(). The batch and its
-                        // offset are already in RocksDB, which is where a restart resumes from.
-                        break;
-                    }
-
-                    for (TopicPartition tp : commitMap.keySet()) {
-                        StateStore store = stores.get(tp);
-                        if (store != null) {
-                            try {
-                                reportSummary(tp);
-                            } catch (Exception e) {
-                                System.err.println(e.getMessage());
-                            }
+                    // The batch and its offset are already in RocksDB, which is where a restart
+                    // resumes from. Kafka's committed offset is only the fallback for a store with
+                    // no offset, and what lag is measured against, so the commit is sent without
+                    // waiting for the broker; its reply is handled during a later poll, and
+                    // close() waits for any still pending.
+                    consumer.commitAsync(commitMap, (offsets, e) -> {
+                        if (e != null) {
+                            System.err.printf("[worker-%d] Kafka commit failed: %s%n", workerId, e.getMessage());
                         }
-                    }
+                    });
+                    unreported.addAll(commitMap.keySet());
                 }
+                reportDue(commitMap.keySet());
 
                 metricsReporter.maybeLog();
                 if (rocksdbStats != null) {
@@ -218,9 +220,42 @@ public final class ConsumerWorker implements Runnable {
             }
 
         } finally {
+            // Send whatever the master hasn't seen yet while the stores and client are still open.
+            unreported.forEach(this::reportQuietly);
+            unreported.clear();
             stores.values().forEach(StateStore::close);
             summaryClient.closeQuietly();
             consumer.close();
+        }
+    }
+
+    /**
+     * Reports the partitions with changes the master hasn't seen: once the report interval has
+     * passed since a partition's last report, or as soon as a poll brings it nothing new, so a
+     * partition that has caught up sends its final state at once. Each report holds the
+     * partition's full counts and the master keeps only the latest, so skipping the ones in
+     * between loses nothing; reports stay blocking, so they reach the master in order.
+     *
+     * @param polled the partitions this poll brought records for
+     */
+    private void reportDue(Set<TopicPartition> polled) {
+        long now = System.nanoTime();
+        for (Iterator<TopicPartition> it = unreported.iterator(); it.hasNext(); ) {
+            TopicPartition tp = it.next();
+            Long last = lastReportNanos.get(tp);
+            if (!polled.contains(tp) || last == null || now - last >= reportIntervalNanos) {
+                it.remove();
+                reportQuietly(tp);
+            }
+        }
+    }
+
+    private void reportQuietly(TopicPartition tp) {
+        if (!stores.containsKey(tp)) return;
+        try {
+            reportSummary(tp);
+        } catch (Exception e) {
+            System.err.println(e.getMessage());
         }
     }
 
@@ -229,5 +264,6 @@ public final class ConsumerWorker implements Runnable {
                 tp, violationsMaps.get(tp), distinctMaps.get(tp),
                 intersectionMaps.get(tp), fdViolationMaps.get(tp));
         summaryClient.report(summary);
+        lastReportNanos.put(tp, System.nanoTime());
     }
 }

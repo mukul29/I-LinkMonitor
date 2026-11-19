@@ -55,11 +55,10 @@ public class CompositeTopicHandlerTest {
         // Create a minimal WriteContext backed by a temp StateStore so FrequencyProcessor can run.
         java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("state-test-");
         com.linkmonitor.kafka.consumer.store.StateStore store = new com.linkmonitor.kafka.consumer.store.StateStore(tmp.toAbsolutePath().toString());
-        com.linkmonitor.kafka.consumer.store.ReadCache cache = new com.linkmonitor.kafka.consumer.store.ReadCache(1000);
         java.util.Map<Long, Integer> violations = new java.util.HashMap<>();
         java.util.Map<Long, Integer> distinct = new java.util.HashMap<>();
         java.util.Map<com.linkmonitor.kafka.consumer.store.AttrPair, Integer> intersection = new java.util.HashMap<>();
-        try (com.linkmonitor.kafka.consumer.store.WriteContext ctx = new com.linkmonitor.kafka.consumer.store.WriteContext(store, cache, violations, distinct, intersection)) {
+        try (com.linkmonitor.kafka.consumer.store.WriteContext ctx = new com.linkmonitor.kafka.consumer.store.WriteContext(store, violations, distinct, intersection)) {
             ConsumerRecord<String, byte[]> rawRecord = new ConsumerRecord<>("debezium.ucc_ind", 0, 5L, "v1", raw);
 
             composite.dispatch(rawRecord, ctx);
