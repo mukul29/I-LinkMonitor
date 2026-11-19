@@ -4,13 +4,19 @@ import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 
+import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 
 import org.rocksdb.RocksDBException;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * IND-specific view over a {@link WriteContext}: owns the partition's IND counters and its
@@ -24,18 +30,19 @@ import java.util.Map;
  * skewing a count. The master sums both across partitions and reads off A subseteq B as
  * {@code distinct(A) == intersection(A, B)}.
  *
- * Its lifetime is the owning WriteContext's — one poll batch, one partition — and that is
- * load-bearing. {@link #membershipFor} answers from a RocksDB prefix scan, which only sees
- * durably committed state; the overlay below carries the membership writes staged into this
- * batch but not yet flushed. Outliving the batch, or being shared across partitions, would
- * make that overlay describe writes that are already durable or belong to another store.
+ * Membership — which attributes hold a value — is one RocksDB key per value listing them.
+ * {@link #prefetch} loads the lists for a poll's values with one multiGet; lookups and changes
+ * then go through this batch's map of value to attributes. A value that wasn't prefetched is
+ * read from RocksDB on first use; anything this batch has changed is in the map, so that read
+ * is never stale. Its lifetime is the owning WriteContext's — one poll batch, one partition —
+ * and the map must not outlive it or be shared across partitions.
  *
- * No IND keyspace is read back through {@link WriteContext#get}: the counters are served from
- * memory and membership from the scan.
+ * The counters are served from memory; their keys exist so a restart can reload them. A poll
+ * moves the same few counters many times (nearly every new value changes its attribute's
+ * distinct count), so every changed membership list, distinct count and intersection count is
+ * staged once, with its final value, when the batch is flushed ({@link #stageChanges}).
  */
 public final class IndWriteContext {
-
-    private static final byte[] PRESENT = new byte[] {1};
 
     private final WriteContext ctx;
 
@@ -43,12 +50,13 @@ public final class IndWriteContext {
     private final Map<Long, Integer> distinct;
     private final Map<AttrPair, Integer> intersection;
 
-    /**
-     * Membership staged in this batch, per value: TRUE added, FALSE removed. One slot per
-     * (value, attribute), so an attribute that leaves and re-enters within the same batch just
-     * overwrites and the last write stands.
-     */
-    private final Map<String, Map<Long, Boolean>> overlay = new HashMap<>();
+    /** The attributes holding each value this batch has read or changed. */
+    private Map<String, LongSet> members = new HashMap<>();
+
+    // What changed since the last flush, staged by stageChanges().
+    private final Set<String> changedValues = new HashSet<>();
+    private final LongSet changedDistinct = new LongOpenHashSet();
+    private final Set<AttrPair> changedIntersections = new HashSet<>();
 
     public IndWriteContext(WriteContext ctx,
                            Map<Long, Integer> distinct,
@@ -68,50 +76,95 @@ public final class IndWriteContext {
         return intersection;
     }
 
-    /**
-     * The attributes currently holding {@code value}: one prefix scan of the durable membership
-     * range, corrected by whatever this batch has staged. Returns a fresh mutable set.
-     */
-    public LongSet membershipFor(String value) throws RocksDBException {
-        LongSet present = new LongOpenHashSet();
-        ctx.scanKeys(StateKeys.membershipPrefixForValue(value),
-            StateKeys.membershipUpperForValue(value),
-            key -> present.add(StateKeys.unpackMembershipAttr(key)));
-
-        Map<Long, Boolean> staged = overlay.get(value);
-        if (staged != null) {
-            staged.forEach((attr, added) -> {
-                if (added) present.add((long) attr); else present.remove((long) attr);
-            });
+    /** Loads the attribute lists of {@code values} with one RocksDB call, skipping values already known. */
+    public void prefetch(Collection<String> values) throws RocksDBException {
+        if (members.isEmpty()) {
+            // Sized for every value up front, so the map never has to grow and rehash.
+            members = HashMap.newHashMap(values.size());
         }
-        return present;
+        List<String> toLoad = new ArrayList<>();
+        List<byte[]> keys = new ArrayList<>();
+        for (String value : values) {
+            if (!members.containsKey(value)) {
+                toLoad.add(value);
+                keys.add(StateKeys.membershipKey(value));
+            }
+        }
+        if (toLoad.isEmpty()) return;
+
+        List<byte[]> lists = ctx.multiGet(keys);
+        for (int i = 0; i < toLoad.size(); i++) {
+            members.put(toLoad.get(i), StateKeys.decodeAttributes(lists.get(i)));
+        }
+    }
+
+    /** The attributes currently holding {@code value}, including this batch's changes. Returns a fresh mutable set. */
+    public LongSet membershipFor(String value) throws RocksDBException {
+        return new LongOpenHashSet(attributesOf(value));
     }
 
     /** Records that {@code value} is present in {@code attr}. */
     public void addMembership(String value, long attr) throws RocksDBException {
-        ctx.put(StateKeys.membershipKey(value, attr), PRESENT);
-        overlay.computeIfAbsent(value, v -> new HashMap<>()).put(attr, Boolean.TRUE);
+        if (attributesOf(value).add(attr)) {
+            changedValues.add(value);
+        }
     }
 
     /** Records that {@code value} is no longer present in {@code attr}. */
     public void removeMembership(String value, long attr) throws RocksDBException {
-        ctx.delete(StateKeys.membershipKey(value, attr));
-        overlay.computeIfAbsent(value, v -> new HashMap<>()).put(attr, Boolean.FALSE);
+        if (attributesOf(value).remove(attr)) {
+            changedValues.add(value);
+        }
     }
 
     /** Applies delta to how many distinct values {@code attr} holds, floored at 0. */
-    public void adjustDistinct(long attr, int delta) throws RocksDBException {
-        int updated = Math.max(0, distinct.getOrDefault(attr, 0) + delta);
-        distinct.put(attr, updated);
-        ctx.put(StateKeys.distinctKey(attr), StateKeys.encodeInt(updated));
+    public void adjustDistinct(long attr, int delta) {
+        distinct.put(attr, Math.max(0, distinct.getOrDefault(attr, 0) + delta));
+        changedDistinct.add(attr);
     }
 
     /** Applies delta to how many values {@code a} and {@code b} share, floored at 0. */
-    public void adjustIntersection(long a, long b, int delta) throws RocksDBException {
+    public void adjustIntersection(long a, long b, int delta) {
         AttrPair pair = AttrPair.of(a, b);
-        int updated = Math.max(0, intersection.getOrDefault(pair, 0) + delta);
-        intersection.put(pair, updated);
-        ctx.put(StateKeys.intersectionKey(pair.smaller(), pair.larger()),
-                        StateKeys.encodeInt(updated));
+        intersection.put(pair, Math.max(0, intersection.getOrDefault(pair, 0) + delta));
+        changedIntersections.add(pair);
+    }
+
+    /**
+     * Stages everything changed since the last flush, once each and with its final value: the
+     * attribute list of each changed value (a value no attribute holds any more loses its key),
+     * and each changed distinct and intersection count. Called by {@link WriteContext#flush}.
+     */
+    public void stageChanges() throws RocksDBException {
+        for (String value : changedValues) {
+            byte[] key = StateKeys.membershipKey(value);
+            LongSet attrs = members.get(value);
+            if (attrs.isEmpty()) {
+                ctx.delete(key);
+            } else {
+                ctx.put(key, StateKeys.encodeAttributes(attrs));
+            }
+        }
+        for (LongIterator it = changedDistinct.iterator(); it.hasNext(); ) {
+            long attr = it.nextLong();
+            ctx.put(StateKeys.distinctKey(attr), StateKeys.encodeInt(distinct.get(attr)));
+        }
+        for (AttrPair pair : changedIntersections) {
+            ctx.put(StateKeys.intersectionKey(pair.smaller(), pair.larger()),
+                    StateKeys.encodeInt(intersection.get(pair)));
+        }
+        changedValues.clear();
+        changedDistinct.clear();
+        changedIntersections.clear();
+    }
+
+    /** The batch's own set of attributes holding {@code value}, read from RocksDB on first use. */
+    private LongSet attributesOf(String value) throws RocksDBException {
+        LongSet attrs = members.get(value);
+        if (attrs == null) {
+            attrs = StateKeys.decodeAttributes(ctx.get(StateKeys.membershipKey(value)));
+            members.put(value, attrs);
+        }
+        return attrs;
     }
 }

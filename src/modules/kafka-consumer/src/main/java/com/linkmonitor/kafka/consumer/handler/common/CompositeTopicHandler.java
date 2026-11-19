@@ -26,9 +26,13 @@ public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
         return InvertedIndexDelta.parseFrom(bytes);
     }
 
-    /** Looks up every count the poll's records will update, in one RocksDB call. */
+    /**
+     * Looks up every count the poll's records will update, in one RocksDB call, then gives the
+     * parsed records to each handler so it can look up its own state the same way.
+     */
     @Override
     public void prepareBatch(List<ConsumerRecord<String, byte[]>> records, WriteContext ctx) {
+        List<InvertedIndexDelta> messages = new ArrayList<>(records.size());
         List<byte[]> keys = new ArrayList<>();
         for (ConsumerRecord<String, byte[]> record : records) {
             InvertedIndexDelta msg;
@@ -37,12 +41,16 @@ public class CompositeTopicHandler extends TopicHandler<InvertedIndexDelta> {
             } catch (InvalidProtocolBufferException e) {
                 continue;   // dispatch() reports it when the record is handled
             }
+            messages.add(msg);
             for (int columnId : msg.getColumnDeltasMap().keySet()) {
                 keys.add(StateKeys.countKey(msg.getFileId(), columnId, msg.getValue()));
             }
         }
         try {
             ctx.frequencies().prefetch(keys);
+            for (TopicHandler<InvertedIndexDelta> handler : handlers) {
+                handler.prepareMessages(messages, ctx);
+            }
         } catch (RocksDBException e) {
             throw new RuntimeException("CompositeTopicHandler: RocksDB prefetch failed", e);
         }

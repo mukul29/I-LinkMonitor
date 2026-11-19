@@ -10,9 +10,7 @@ import org.rocksdb.WriteBatch;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
-import java.util.function.BiConsumer;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /**
  * Accumulates RocksDB mutations for one poll iteration.
@@ -71,20 +69,6 @@ public final class WriteContext implements AutoCloseable {
         return store.multiGet(keys);
     }
 
-    /** Scans a key range via the backing StateStore. */
-    public void scan(
-            byte[] fromKey,
-            byte[] toKeyExclusive,
-            BiConsumer<byte[], byte[]> visitor)
-            throws RocksDBException {
-        store.scan(fromKey, toKeyExclusive, visitor);
-    }
-
-    public void scanKeys(byte[] fromKey, byte[] toKeyExclusive, Consumer<byte[]> visitor)
-        throws RocksDBException {
-        store.scanKeys(fromKey, toKeyExclusive, visitor);
-    }
-
     /** The value counts UCC and IND share, for this batch. */
     public FrequencyWriteContext frequencies() {
         return frequencies;
@@ -126,6 +110,7 @@ public final class WriteContext implements AutoCloseable {
 
     /** Atomically writes all batched mutations + the offset to RocksDB, then clears the batch. */
     public void flush() throws RocksDBException {
+        ind.stageChanges();
         if (offset != StateStore.NO_OFFSET) {
             batch.put(StateStore.offsetKey(),
                     Long.toString(offset).getBytes(StandardCharsets.UTF_8));

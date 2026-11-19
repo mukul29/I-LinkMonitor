@@ -2,6 +2,7 @@ package com.linkmonitor.kafka.consumer.handler.common;
 
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.rocksdb.RocksDBException;
 
 import java.util.List;
 
@@ -24,6 +25,14 @@ public abstract class TopicHandler<T> {
      * unless a handler overrides it.
      */
     public void prepareBatch(List<ConsumerRecord<String, byte[]>> records, WriteContext ctx) {
+    }
+
+    /**
+     * Called by {@link CompositeTopicHandler} with a poll's records already parsed, before any of
+     * them is handled, so a handler under it can look up the state they will touch in one go.
+     * Does nothing unless a handler overrides it.
+     */
+    protected void prepareMessages(List<T> messages, WriteContext ctx) throws RocksDBException {
     }
 
     /** Called by the consumer dispatch loop; bridges raw bytes to the typed handle(). */

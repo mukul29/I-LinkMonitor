@@ -9,6 +9,7 @@ import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.Test;
 
@@ -22,13 +23,16 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 /** Prefetching a poll's counts must not change what UCC and IND end up with. */
 public class FrequencyPrefetchTest {
 
     /**
-     * The second poll needs the first poll's flushed counts, updates one count twice (a duplicate
-     * that appears and disappears within the poll), and moves a value between columns.
+     * Later polls need the earlier polls' flushed counts and memberships. The second poll updates
+     * one count twice (a duplicate that appears and disappears within the poll) and moves a value
+     * between columns; the third takes a value out of its last attribute and takes another out
+     * and back in within the poll.
      */
     @Test
     public void prefetchedPollsGiveTheSameStateAsUnprefetchedOnes() throws Exception {
@@ -39,6 +43,9 @@ public class FrequencyPrefetchTest {
                 List.of(delta("a", 1, 1, 1),          // a twice in column 1: a duplicate
                         delta("a", 1, 1, -1),         // and back to once, in the same poll
                         delta("b", 1, 1, -1, 2, 1),   // b leaves column 1 for column 2
+                        delta("c", 2, 1, 1)),
+                List.of(delta("b", 1, 2, -1),         // b leaves its last attribute
+                        delta("c", 2, 1, -1),         // c leaves and comes back in one poll
                         delta("c", 2, 1, 1)));
 
         PollResult prefetched = process(polls, true);
@@ -46,6 +53,11 @@ public class FrequencyPrefetchTest {
 
         assertEquals(unprefetched, prefetched);
         assertEquals("the duplicate came and went", 0, (int) prefetched.violations().get(StateKeys.packId(1, 1)));
+        assertNull("no attribute holds b, so it has no membership key",
+                prefetched.stored().get(Arrays.toString(StateKeys.membershipKey("b"))));
+        assertEquals("c is back in column 1 of file 2",
+                Arrays.toString(StateKeys.encodeAttributes(LongSet.of(StateKeys.packId(2, 1)))),
+                prefetched.stored().get(Arrays.toString(StateKeys.membershipKey("c"))));
     }
 
     /** UCC and IND counters, and every stored UCC/IND key with its value. */

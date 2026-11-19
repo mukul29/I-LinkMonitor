@@ -15,7 +15,10 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.rocksdb.RocksDBException;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * IND handler implementing unary inclusion dependency bookkeeping per partition.
@@ -33,16 +36,29 @@ import java.util.Map;
  * partition.
  *
  * A record carries one value and one file, and its column deltas are collected into an
- * entering set and a leaving set applied together. Membership access goes through
- * {@link IndWriteContext}, whose {@code membershipFor} overlays this batch's staged writes
- * onto a prefix scan — a bare scan would miss memberships written earlier in the same poll
- * batch, and the producer keys by value, so every record for a value lands here.
+ * entering set and a leaving set applied together. Which attributes hold the value comes from
+ * {@link IndWriteContext}, which loads every value of a poll in one lookup before the records
+ * are handled; the producer keys by value, so every record for a value lands here.
  */
 public class IndHandler extends TopicHandler<InvertedIndexDelta> {
 
     @Override
     protected InvertedIndexDelta parse(byte[] bytes) throws InvalidProtocolBufferException {
         return InvertedIndexDelta.parseFrom(bytes);
+    }
+
+    /**
+     * Looks up which attributes hold each value of the poll, in one RocksDB call. Whether a
+     * record makes its value enter or leave an attribute is only known once its counts move,
+     * so every value is looked up.
+     */
+    @Override
+    protected void prepareMessages(List<InvertedIndexDelta> messages, WriteContext ctx) throws RocksDBException {
+        Set<String> values = new LinkedHashSet<>();
+        for (InvertedIndexDelta msg : messages) {
+            values.add(msg.getValue());
+        }
+        ctx.ind().prefetch(values);
     }
 
     @Override

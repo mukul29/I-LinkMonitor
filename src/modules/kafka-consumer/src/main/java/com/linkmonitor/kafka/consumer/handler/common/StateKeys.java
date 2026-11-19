@@ -1,7 +1,11 @@
 package com.linkmonitor.kafka.consumer.handler.common;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 /**
  * Binary key encoding for UCC/IND state in RocksDB.
@@ -12,9 +16,10 @@ import java.nio.charset.StandardCharsets;
  * Violation key (prefix 0x02): how many distinct values have count > 1 for a column.
  *   Layout: [0x02][int64 attribute]
  *
- * Membership key (prefix 0x03): existence of value in attribute
- *   Layout: [0x03][UTF-8 value bytes][0x00][int64 attribute]
- *   (separator byte ensures value bytes do not collide with the following id)
+ * Membership key (prefix 0x03): which attributes currently hold a value, i.e. have a count
+ *   above 0 for it. A value no attribute holds has no key.
+ *   Layout: [0x03][UTF-8 value bytes]
+ *   Value:  the attributes, int64 each, ascending
  *
  * Intersection key (prefix 0x04): how many values two attributes share. Symmetric, so the
  *   two ids are sorted and the pair occupies one row.
@@ -83,47 +88,35 @@ public final class StateKeys {
         return violationKey(packId(fileId, columnId));
     }
 
-    public static byte[] membershipKey(String value, long attr) {
+    /** Key for the attributes that hold {@code value}. */
+    public static byte[] membershipKey(String value) {
         byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(1 + valueBytes.length + 1 + 8)
+        return ByteBuffer.allocate(1 + valueBytes.length)
                 .put(MEMBERSHIP_PREFIX)
                 .put(valueBytes)
-                .put((byte) 0x00)
-                .putLong(attr)
                 .array();
     }
 
-    /** Inclusive lower bound of the range holding every attribute that contains {@code value}. */
-    public static byte[] membershipPrefixForValue(String value) {
-        byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(1 + valueBytes.length + 1)
-                .put(MEMBERSHIP_PREFIX)
-                .put(valueBytes)
-                .put((byte) 0x00)
-                .array();
+    /** Encodes a membership key's value: the attributes in ascending order, so equal sets encode alike. */
+    public static byte[] encodeAttributes(LongSet attrs) {
+        long[] sorted = attrs.toLongArray();
+        Arrays.sort(sorted);
+        ByteBuffer buf = ByteBuffer.allocate(8 * sorted.length);
+        for (long attr : sorted) {
+            buf.putLong(attr);
+        }
+        return buf.array();
     }
 
-    /**
-     * Exclusive upper bound of that range: the separator byte incremented.
-     *
-     * Only keys carrying exactly this value sort below it — any longer value's next byte
-     * necessarily exceeds the separator, placing it at or above the bound.
-     */
-    public static byte[] membershipUpperForValue(String value) {
-        byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(1 + valueBytes.length + 1)
-                .put(MEMBERSHIP_PREFIX)
-                .put(valueBytes)
-                .put((byte) 0x01)
-                .array();
-    }
-
-    /**
-     * The attribute carried by a membership key. Reads the trailing 8 bytes rather than
-     * seeking the separator, so the value's own bytes never need interpreting.
-     */
-    public static long unpackMembershipAttr(byte[] membershipKey) {
-        return ByteBuffer.wrap(membershipKey, membershipKey.length - 8, 8).getLong();
+    /** Decodes a membership key's value; null (no key) is the empty set. Returns a fresh mutable set. */
+    public static LongSet decodeAttributes(byte[] bytes) {
+        LongSet attrs = new LongOpenHashSet();
+        if (bytes == null) return attrs;
+        ByteBuffer buf = ByteBuffer.wrap(bytes);
+        while (buf.remaining() >= 8) {
+            attrs.add(buf.getLong());
+        }
+        return attrs;
     }
 
     /**
