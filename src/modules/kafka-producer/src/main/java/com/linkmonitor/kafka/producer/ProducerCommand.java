@@ -31,6 +31,16 @@ public class ProducerCommand {
             description = "Partitions for each topic the producer creates; existing topics are left as they are")
     int partitions = 6;
 
+    @Parameter(names = "--awaitConsumers",
+            description = "Consumers to wait for before sending any data; 0 sends at once. Sending starts once the "
+                    + "group has settled with this many consumers, told apart by their --name, each with all of its "
+                    + "workers in. A partition's state lives only with the consumer that read it, so a partition "
+                    + "that moved to another machine after data started flowing would carry on there without it")
+    int awaitConsumers = 0;
+
+    @Parameter(names = "--groupId", description = "Kafka consumer group the consumers join, which --awaitConsumers watches")
+    String groupId = "link-monitor-group";
+
     @Parameter(names = "--masterHost",
             description = "Host of the master's gRPC server, which must accept the catalog before any data is sent")
     String masterHost = "localhost";
@@ -52,6 +62,9 @@ public class ProducerCommand {
             jCommander.parse(args);
             if (command.dependencies.isEmpty()) {
                 throw new ParameterException("--dependencies needs at least one of UCC, IND, FD");
+            }
+            if (command.awaitConsumers < 0) {
+                throw new ParameterException("--awaitConsumers can't be negative");
             }
         } catch (ParameterException e) {
             System.out.println("Could not parse args: " + e.getMessage());

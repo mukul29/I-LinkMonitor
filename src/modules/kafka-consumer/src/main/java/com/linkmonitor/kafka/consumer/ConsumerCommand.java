@@ -4,6 +4,9 @@ import com.beust.jcommander.JCommander;
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParameterException;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+
 /** Every setting of the consumer. Run with {@code --help} to list them. */
 public class ConsumerCommand {
 
@@ -12,6 +15,13 @@ public class ConsumerCommand {
 
     @Parameter(names = "--groupId", description = "Kafka consumer group shared by all workers")
     String groupId = "link-monitor-group";
+
+    @Parameter(names = "--name",
+            description = "Name of this consumer, different for every consumer in the group; this machine's "
+                    + "hostname if not given. Its workers join the group as <name>-<worker>of<threads>, so the "
+                    + "producer's --awaitConsumers can tell consumers apart and see when each has all of its "
+                    + "workers in")
+    String name;
 
     @Parameter(names = "--stateDir", description = "Directory for the RocksDB state, one store per topic partition")
     String stateDir = "./state";
@@ -69,6 +79,14 @@ public class ConsumerCommand {
         if (command.help) {
             jCommander.usage();
             System.exit(0);
+        }
+        if (command.name == null) {
+            try {
+                command.name = InetAddress.getLocalHost().getHostName();
+            } catch (UnknownHostException e) {
+                System.out.println("Could not find this machine's hostname (" + e.getMessage() + "); pass --name");
+                System.exit(1);
+            }
         }
         return command;
     }

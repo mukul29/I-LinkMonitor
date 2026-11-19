@@ -59,7 +59,7 @@ public final class ConsumerWorker implements Runnable {
     private final int rocksdbBackgroundJobs;
     private final int rocksdbStatsIntervalSeconds;   // 0 = no RocksDB statistics
 
-    public ConsumerWorker(int workerId, String bootstrapServers, String groupId,
+    public ConsumerWorker(int workerId, String clientId, String bootstrapServers, String groupId,
                           String stateDir, List<String> topics,
                           String masterHost, int masterPort, HandlerFactory handlers,
                           int maxPollRecords, int reportIntervalMs, int rocksdbBackgroundJobs,
@@ -75,7 +75,8 @@ public final class ConsumerWorker implements Runnable {
         Properties props = new Properties();
         props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         props.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
-        props.put(ConsumerConfig.CLIENT_ID_CONFIG, "link-monitor-" + workerId);
+        // The name the group lists this worker under, which the producer's --awaitConsumers reads.
+        props.put(ConsumerConfig.CLIENT_ID_CONFIG, clientId);
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         // The producer creates the topics with the partition count the pipeline expects.
         // Subscribing must never create them, or they get the broker's default of 1.

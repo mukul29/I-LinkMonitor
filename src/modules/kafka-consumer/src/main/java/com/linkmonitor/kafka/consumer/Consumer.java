@@ -30,15 +30,18 @@ public class Consumer {
         // the previous one returns.
         List<String> topics = List.copyOf(handlers.topics());
 
-        System.out.printf("Starting %d consumer worker(s) for %s on %s (group=%s, stateDir=%s, master=%s:%d)%n",
-                numThreads, profiled, topics, command.groupId, command.stateDir,
+        System.out.printf("Starting %d consumer worker(s) for %s on %s (name=%s, group=%s, stateDir=%s, master=%s:%d)%n",
+                numThreads, profiled, topics, command.name, command.groupId, command.stateDir,
                 command.masterHost, command.masterPort);
 
         List<ConsumerWorker> workers = new ArrayList<>(numThreads);
         List<Thread> threads = new ArrayList<>(numThreads);
 
         for (int i = 0; i < numThreads; i++) {
-            ConsumerWorker worker = new ConsumerWorker(i, command.bootstrapServers, command.groupId,
+            // e.g. steamdeck-2of4: from this the producer's --awaitConsumers learns which consumer
+            // a worker belongs to and how many workers that consumer has.
+            String clientId = command.name + "-" + i + "of" + numThreads;
+            ConsumerWorker worker = new ConsumerWorker(i, clientId, command.bootstrapServers, command.groupId,
                     command.stateDir, topics, command.masterHost, command.masterPort, handlers,
                     command.maxPollRecords, command.reportInterval, command.rocksdbBackgroundJobs,
                     command.rocksdbStatsInterval);
