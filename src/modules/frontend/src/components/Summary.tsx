@@ -10,7 +10,7 @@ export function Summary({ snapshot, profiled }: Props) {
   const stats: { kind: DependencyKind; valid: number; total: number }[] = [
     { kind: 'UCC', valid: snapshot.uccs.length, total: candidates?.uccs ?? 0 },
     { kind: 'FD', valid: snapshot.fds.length, total: candidates?.fds ?? 0 },
-    { kind: 'IND', valid: snapshot.inds.length, total: candidates?.inds ?? 0 },
+    { kind: 'IND', valid: snapshot.indCount, total: candidates?.inds ?? 0 },
   ]
 
   return (

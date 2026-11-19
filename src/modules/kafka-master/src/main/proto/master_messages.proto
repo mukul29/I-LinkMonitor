@@ -126,14 +126,25 @@ message CandidateCounts {
   int32 uccs = 3;
 }
 
+// What the frontend asks for. Every pair of columns is an IND candidate, so valid INDs can
+// number in the millions and a reply lists only some of them: with ind_file_id, those whose
+// source or target lies in that file; without it, all of them while there are few enough to
+// show, and none beyond that.
+message DependencyQuery {
+  optional int32 ind_file_id = 1;
+}
+
 message DependencySnapshot {
   // Goes up whenever a verdict changes, so a reader can tell whether anything moved.
   int64 version = 1;
   CatalogSnapshot catalog = 2;
   repeated FdDependency fds = 3;
+  // The valid INDs the query asked for; see DependencyQuery.
   repeated IndDependency inds = 4;
   repeated UccDependency uccs = 5;
   CandidateCounts candidates = 6;
+  // How many INDs are valid, whether or not inds lists them.
+  int32 ind_count = 7;
 }
 
 // service PartitionSummaryService {

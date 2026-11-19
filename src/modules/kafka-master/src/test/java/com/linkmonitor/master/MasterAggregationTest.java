@@ -8,6 +8,7 @@ import com.linkmonitor.master.MasterMessagesProto.CatalogSnapshot;
 import com.linkmonitor.master.MasterMessagesProto.ColumnMetadata;
 import com.linkmonitor.master.MasterMessagesProto.ColumnViolation;
 import com.linkmonitor.master.MasterMessagesProto.DependencyKind;
+import com.linkmonitor.master.MasterMessagesProto.DependencyQuery;
 import com.linkmonitor.master.MasterMessagesProto.DependencySnapshot;
 import com.linkmonitor.master.MasterMessagesProto.FdViolation;
 import com.linkmonitor.master.MasterMessagesProto.FileMetadata;
@@ -63,6 +64,27 @@ public class MasterAggregationTest {
                         .build(),
                 IGNORE_REPLY);
         return service;
+    }
+
+    /** Builds the service and registers the given files, profiling only INDs. */
+    private static PartitionSummaryServiceImpl newIndService(FileMetadata.Builder... files) {
+        Catalog catalog = new Catalog();
+        PartitionSummaryServiceImpl service = PartitionSummaryServiceImpl.create(catalog);
+        CatalogSnapshot.Builder snapshot = CatalogSnapshot.newBuilder().addDependencies(DependencyKind.IND);
+        for (FileMetadata.Builder file : files) {
+            snapshot.addFiles(file);
+        }
+        new CatalogServiceImpl(catalog).registerCatalog(snapshot.build(), IGNORE_REPLY);
+        return service;
+    }
+
+    /** A file with columns 0 to columns - 1. */
+    private static FileMetadata.Builder file(int fileId, int columns) {
+        FileMetadata.Builder file = FileMetadata.newBuilder().setFileId(fileId).setFileName("f" + fileId + ".csv");
+        for (int column = 0; column < columns; column++) {
+            file.addColumns(ColumnMetadata.newBuilder().setColumnId(column).setName("c" + column));
+        }
+        return file;
     }
 
     private static void report(PartitionSummaryServiceImpl service, AggregatedPartitionData.Builder... reports) {
@@ -284,6 +306,7 @@ public class MasterAggregationTest {
         assertEquals(2, seeded.getCandidates().getUccs());
         assertEquals(2, seeded.getFdsCount());
         assertEquals(2, seeded.getIndsCount());
+        assertEquals(2, seeded.getIndCount());
         assertEquals(2, seeded.getUccsCount());
 
         report(service, partition(0).addSnapshot(uccViolations(A_COL, 1)));
@@ -295,5 +318,31 @@ public class MasterAggregationTest {
         // The same report again changes no verdict, so the version stays put.
         report(service, partition(0).addSnapshot(uccViolations(A_COL, 1)));
         assertEquals(violated.getVersion(), service.snapshot().getVersion());
+    }
+
+    /** A chosen file lists only the INDs whose source or target lies in it; ind_count still counts all. */
+    @Test
+    public void aChosenFileListsOnlyTheIndsInvolvingIt() {
+        // One column in each of files 0, 1 and 2: 6 INDs, 4 of them involving file 0.
+        PartitionSummaryServiceImpl service = newIndService(file(0, 1), file(1, 1), file(2, 1));
+
+        DependencySnapshot snapshot = service.snapshot(DependencyQuery.newBuilder().setIndFileId(0).build());
+        assertEquals(6, snapshot.getIndCount());
+        assertEquals(4, snapshot.getIndsCount());
+        assertTrue(snapshot.getIndsList().stream()
+                .allMatch(ind -> ind.getSrcFileId() == 0 || ind.getTgtFileId() == 0));
+    }
+
+    /** With no file chosen, the INDs are counted but no longer listed once there are too many. */
+    @Test
+    public void tooManyValidIndsAreCountedButNotListed() {
+        // 101 columns: 101 * 100 = 10,100 INDs, all valid before any data.
+        PartitionSummaryServiceImpl service = newIndService(file(0, 101));
+
+        DependencySnapshot snapshot = service.snapshot();
+        assertTrue(snapshot.getIndCount() > PartitionSummaryServiceImpl.IND_LIST_LIMIT);
+        assertEquals(10_100, snapshot.getCandidates().getInds());
+        assertEquals(10_100, snapshot.getIndCount());
+        assertEquals(0, snapshot.getIndsCount());
     }
 }

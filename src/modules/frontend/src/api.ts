@@ -60,9 +60,12 @@ export interface DependencySnapshot {
   version: number
   catalog: CatalogSnapshot | null
   fds: FdDependency[]
+  /** The valid INDs involving the requested file, or all of them while few enough; see indCount. */
   inds: IndDependency[]
   uccs: UccDependency[]
   candidates: CandidateCounts | null
+  /** How many INDs are valid, whether or not inds lists them. */
+  indCount: number
 }
 
 // Stable identities for dependencies: React keys now, and what two snapshots are compared by
@@ -72,8 +75,9 @@ export const indKey = (d: IndDependency) =>
   `${d.srcFileId}:${d.srcColumnId}<=${d.tgtFileId}:${d.tgtColumnId}`
 export const uccKey = (d: UccDependency) => `${d.fileId}:${d.columnId}`
 
-export async function fetchDependencies(): Promise<DependencySnapshot> {
-  const res = await fetch('/api/dependencies')
+/** indFileId: the file whose INDs to list; null asks for all of them. */
+export async function fetchDependencies(indFileId: number | null): Promise<DependencySnapshot> {
+  const res = await fetch(indFileId === null ? '/api/dependencies' : `/api/dependencies?indFile=${indFileId}`)
   if (!res.ok) {
     const body = await res.json().catch(() => null)
     throw new Error(body?.error ?? `HTTP ${res.status} from /api — is the proxy running?`)

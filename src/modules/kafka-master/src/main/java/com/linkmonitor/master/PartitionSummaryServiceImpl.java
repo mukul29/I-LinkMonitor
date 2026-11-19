@@ -1,7 +1,7 @@
 package com.linkmonitor.master;
 
-import com.google.protobuf.Empty;
 import com.linkmonitor.master.MasterMessagesProto.DependencyKind;
+import com.linkmonitor.master.MasterMessagesProto.DependencyQuery;
 import io.grpc.stub.StreamObserver;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 
@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.PartitionSummaryServiceImplBase {
     private final Catalog catalog;
@@ -38,6 +39,12 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
 
     // Goes up whenever a verdict changes, so a reader can tell whether anything moved.
     private long version;
+
+    // How many dependencies of each kind the catalog makes candidates; set once it is registered.
+    private MasterMessagesProto.CandidateCounts candidateCounts = MasterMessagesProto.CandidateCounts.getDefaultInstance();
+
+    // A snapshot that names no file lists the valid INDs only while there are at most this many.
+    static final int IND_LIST_LIMIT = 10_000;
 
     private PartitionSummaryServiceImpl(Catalog catalog) {
         this.catalog = catalog;
@@ -72,6 +79,12 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
             }
         }
         if (catalog.profiles(DependencyKind.UCC)) uccRefs.addAll(getUccRefCandidates());
+        // Every candidate is valid at this point, so the valid sets hold exactly the candidates.
+        candidateCounts = MasterMessagesProto.CandidateCounts.newBuilder()
+                .setFds(fdRefs.size())
+                .setInds(indRefs.size())
+                .setUccs(uccRefs.size())
+                .build();
         version++;
         System.out.println("[master] assuming valid: " + fdRefs.size() + " FD, "
                 + indRefs.size() + " IND, " + uccRefs.size() + " UCC");
@@ -90,21 +103,27 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         return Set.copyOf(uccRefs);
     }
 
-    /** The catalog, every dependency currently valid, and how many candidates each kind has. */
-    synchronized MasterMessagesProto.DependencySnapshot snapshot() {
+    /** The snapshot for a query that names no file. */
+    MasterMessagesProto.DependencySnapshot snapshot() {
+        return snapshot(DependencyQuery.getDefaultInstance());
+    }
+
+    /**
+     * The catalog, how many candidates each kind has, how many INDs are valid, every valid FD
+     * and UCC, and the valid INDs the query asks for (see listedInds).
+     */
+    synchronized MasterMessagesProto.DependencySnapshot snapshot(DependencyQuery query) {
         MasterMessagesProto.DependencySnapshot.Builder builder = MasterMessagesProto.DependencySnapshot.newBuilder()
                 .setVersion(version)
                 .setCatalog(catalog.toSnapshot())
-                .setCandidates(MasterMessagesProto.CandidateCounts.newBuilder()
-                        .setFds(catalog.profiles(DependencyKind.FD) ? getFdRefCandidates().size() : 0)
-                        .setInds(catalog.profiles(DependencyKind.IND) ? getIndRefCandidates().size() : 0)
-                        .setUccs(catalog.profiles(DependencyKind.UCC) ? getUccRefCandidates().size() : 0));
+                .setCandidates(candidateCounts)
+                .setIndCount(indRefs.size());
 
         fdRefs.stream().sorted().forEach(ref -> builder.addFds(MasterMessagesProto.FdDependency.newBuilder()
                 .setFileId(ref.fileId())
                 .setLhsColumnId(ref.lhsColumnId())
                 .setRhsColumnId(ref.rhsColumnId())));
-        indRefs.stream().sorted().forEach(ref -> builder.addInds(MasterMessagesProto.IndDependency.newBuilder()
+        listedInds(query).sorted().forEach(ref -> builder.addInds(MasterMessagesProto.IndDependency.newBuilder()
                 .setSrcFileId(ref.srcFile())
                 .setSrcColumnId(ref.srcCol())
                 .setTgtFileId(ref.tgtFile())
@@ -116,11 +135,24 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         return builder.build();
     }
 
+    /**
+     * Every pair of columns is an IND candidate, so on a wide dataset millions can be valid
+     * (MusicBrainz starts with 1,111,970). With a file, the INDs whose source or target lies in
+     * it are listed; without one, all of them while there are at most IND_LIST_LIMIT, else none.
+     */
+    private Stream<IndPairRef> listedInds(DependencyQuery query) {
+        if (query.hasIndFileId()) {
+            int fileId = query.getIndFileId();
+            return indRefs.stream().filter(ref -> ref.srcFile() == fileId || ref.tgtFile() == fileId);
+        }
+        return indRefs.size() <= IND_LIST_LIMIT ? indRefs.stream() : Stream.empty();
+    }
+
     @Override
     public void getDependencies(
-            Empty request,
+            DependencyQuery request,
             StreamObserver<MasterMessagesProto.DependencySnapshot> responseObserver) {
-        responseObserver.onNext(snapshot());
+        responseObserver.onNext(snapshot(request));
         responseObserver.onCompleted();
     }
 

@@ -18,9 +18,11 @@ const definition = protoLoader.loadSync(join(import.meta.dir, "../proto/master_d
 const proto = grpc.loadPackageDefinition(definition) as any;
 const client = new proto.PartitionSummaryService(MASTER, grpc.credentials.createInsecure());
 
-function getDependencies(): Promise<unknown> {
+// indFileId narrows the listed INDs to those involving that file; see DependencyQuery.
+function getDependencies(indFileId: number | null): Promise<unknown> {
+  const query = indFileId === null ? {} : { indFileId };
   return new Promise((resolve, reject) => {
-    client.getDependencies({}, { deadline: Date.now() + DEADLINE_MS }, (err: grpc.ServiceError | null, res: unknown) =>
+    client.getDependencies(query, { deadline: Date.now() + DEADLINE_MS }, (err: grpc.ServiceError | null, res: unknown) =>
       err ? reject(err) : resolve(res),
     );
   });
@@ -29,11 +31,17 @@ function getDependencies(): Promise<unknown> {
 Bun.serve({
   port: PORT,
   async fetch(req) {
-    if (new URL(req.url).pathname !== "/api/dependencies") {
+    const url = new URL(req.url);
+    if (url.pathname !== "/api/dependencies") {
       return new Response("Not found", { status: 404 });
     }
+    const indFile = url.searchParams.get("indFile");
+    if (indFile !== null && !/^\d+$/.test(indFile)) {
+      return Response.json({ error: `indFile must be a file id, not "${indFile}"` }, { status: 400 });
+    }
+    const indFileId = indFile === null ? null : Number(indFile);
     try {
-      return Response.json(await getDependencies());
+      return Response.json(await getDependencies(indFileId));
     } catch (err) {
       return Response.json(
         { error: `master unreachable at ${MASTER}: ${(err as Error).message}` },

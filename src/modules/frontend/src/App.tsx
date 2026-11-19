@@ -12,7 +12,9 @@ const TABS = ['UCC', 'FD', 'IND'] as const
 type Tab = (typeof TABS)[number]
 
 export default function App() {
-  const { snapshot, error } = usePolledSnapshot(POLL_INTERVAL_MS)
+  // The file the IND view lists INDs for; the master lists only those, so it is part of the poll.
+  const [indFile, setIndFile] = useState<number | null>(null)
+  const { snapshot, error } = usePolledSnapshot(POLL_INTERVAL_MS, indFile)
   const [tab, setTab] = useState<Tab>('IND')
   const catalog = useMemo(() => new Catalog(snapshot?.catalog ?? null), [snapshot?.catalog])
   const profiled = useMemo(() => profiledKinds(snapshot?.catalog ?? null), [snapshot?.catalog])
@@ -51,7 +53,14 @@ export default function App() {
             <>
               {tab === 'UCC' && <UccView snapshot={snapshot} catalog={catalog} />}
               {tab === 'FD' && <FdView snapshot={snapshot} catalog={catalog} />}
-              {tab === 'IND' && <IndView snapshot={snapshot} catalog={catalog} />}
+              {tab === 'IND' && (
+                <IndView
+                  snapshot={snapshot}
+                  catalog={catalog}
+                  fileFilter={indFile}
+                  onFileFilterChange={setIndFile}
+                />
+              )}
             </>
           )}
         </>
