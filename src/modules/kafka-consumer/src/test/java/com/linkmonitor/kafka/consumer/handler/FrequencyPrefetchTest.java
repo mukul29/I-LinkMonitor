@@ -8,6 +8,7 @@ import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
 import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -80,7 +81,7 @@ public class FrequencyPrefetchTest {
                     records.add(new ConsumerRecord<>("debezium.ucc_ind", 0, offset++,
                             message.getValue(), message.toByteArray()));
                 }
-                try (WriteContext ctx = new WriteContext(store, violations, distinct, intersection)) {
+                try (WriteContext ctx = new WriteContext(store, violations, distinct, intersection, new HashMap<>(), new UnreportedChanges())) {
                     if (prefetch) {
                         handler.prepareBatch(records, ctx);
                     }

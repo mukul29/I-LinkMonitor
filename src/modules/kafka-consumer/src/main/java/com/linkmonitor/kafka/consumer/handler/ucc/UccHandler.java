@@ -57,6 +57,7 @@ public class UccHandler extends TopicHandler<InvertedIndexDelta> {
                 // the 1<->2 boundary, so the WriteBatch stays smaller.
                 if (newViolations != oldViolations || current == null) {
                     violations.put(packed, newViolations);
+                    ctx.unreported().addUccViolation(packed);
                     ctx.put(StateKeys.violationKey(fileId, columnId),
                             StateKeys.encodeInt(newViolations));
                 }

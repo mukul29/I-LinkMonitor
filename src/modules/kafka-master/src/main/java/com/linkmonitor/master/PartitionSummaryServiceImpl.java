@@ -30,6 +30,12 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
     private final HashMap<SharedPairRef, Long> sharedTotals = new HashMap<>();
     private final HashMap<ColumnRef, Long> uccViolationTotals = new HashMap<>();
 
+    // Per source attribute: the targets it is currently contained in (mirrors indRefs), and
+    // the targets it shares at least one value with. When distinct(A) changes and shared(A, X)
+    // doesn't, only these INDs can flip; see recheckInds.
+    private final HashMap<ColumnRef, HashSet<ColumnRef>> validIndTargets = new HashMap<>();
+    private final HashMap<ColumnRef, HashSet<ColumnRef>> sharingTargets = new HashMap<>();
+
     // Goes up whenever a verdict changes, so a reader can tell whether anything moved.
     private long version;
 
@@ -59,7 +65,12 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
      */
     private synchronized void initializeFromCatalog() {
         if (catalog.profiles(DependencyKind.FD)) fdRefs.addAll(getFdRefCandidates());
-        if (catalog.profiles(DependencyKind.IND)) indRefs.addAll(getIndRefCandidates());
+        if (catalog.profiles(DependencyKind.IND)) {
+            for (IndPairRef ref : getIndRefCandidates()) {
+                indRefs.add(ref);
+                validIndTargets.computeIfAbsent(ref.source(), k -> new HashSet<>()).add(ref.target());
+            }
+        }
         if (catalog.profiles(DependencyKind.UCC)) uccRefs.addAll(getUccRefCandidates());
         version++;
         System.out.println("[master] assuming valid: " + fdRefs.size() + " FD, "
@@ -115,7 +126,10 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
 
     /**
      * Synchronized because gRPC dispatches reports concurrently, and partition state lives in
-     * plain maps. Reports are infrequent and cheap to apply, so the lock is never contended.
+     * plain maps. A report lists every entry once, when a consumer is assigned the partition,
+     * and afterwards only the entries that changed since its previous report; each listed entry
+     * replaces the value stored for it (see applyReported), and the rest keep theirs. Reports
+     * therefore stay small however much state a partition holds, and the lock is held briefly.
      */
     @Override
     public synchronized void reportPartitionSummary(
@@ -135,14 +149,16 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         boolean ind = catalog.profiles(DependencyKind.IND);
         boolean ucc = catalog.profiles(DependencyKind.UCC);
         HashSet<FdRef> changedFdViolations = fd ? updateFdRefViolations(partitionId, request) : new HashSet<>();
-        HashSet<ColumnRef> changedDistinct = ind ? updateDistinct(partitionId, request) : new HashSet<>();
+        HashSet<ColumnRef> distinctGrew = new HashSet<>();
+        HashSet<ColumnRef> distinctShrank = new HashSet<>();
+        if (ind) updateDistinct(partitionId, request, distinctGrew, distinctShrank);
         HashSet<SharedPairRef> changedShared = ind ? updateShared(partitionId, request) : new HashSet<>();
         HashSet<ColumnRef> changedUccViolations = ucc ? updateUccRefViolations(partitionId, request) : new HashSet<>();
 
         // Rechecked only once every total is updated: an IND verdict reads both distinct and
         // shared, and one report can change both.
         TreeMap<FdRef, Boolean> fdFlips = recheckFds(changedFdViolations);
-        TreeMap<IndPairRef, Boolean> indFlips = recheckInds(changedDistinct, changedShared);
+        TreeMap<IndPairRef, Boolean> indFlips = recheckInds(distinctGrew, distinctShrank, changedShared);
         TreeMap<ColumnRef, Boolean> uccFlips = recheckUccs(changedUccViolations);
         if (!fdFlips.isEmpty() || !indFlips.isEmpty() || !uccFlips.isEmpty()) {
             version++;
@@ -171,7 +187,7 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
                 for (int j = 0; j < fileSummary.getViolationsCount(); j++) {
                     MasterMessagesProto.ColumnViolation violation = fileSummary.getViolations(j);
                     ColumnRef ref = new ColumnRef(fileId, violation.getColumnId());
-                    if (applyReported(ref, violation.getNumber(), storedRefViolations, uccViolationTotals)) {
+                    if (applyReported(ref, violation.getNumber(), storedRefViolations, uccViolationTotals) != 0) {
                         changed.add(ref);
                     }
                 }
@@ -180,20 +196,23 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
             return changed;
     }
 
-    private HashSet<ColumnRef> updateDistinct(
+    /** Applies the report's distinct counts, sorting each attribute whose total moved by direction. */
+    private void updateDistinct(
         int partitionId,
-        MasterMessagesProto.AggregatedPartitionData partitionData) {
-            HashSet<ColumnRef> changed = new HashSet<>();
+        MasterMessagesProto.AggregatedPartitionData partitionData,
+        HashSet<ColumnRef> grew,
+        HashSet<ColumnRef> shrank) {
             HashMap<ColumnRef, Integer> storedDistinct = partitionStates.get(partitionId).distinct();
 
             for (MasterMessagesProto.AttrDistinct d : partitionData.getDistinctSnapshotList()) {
                 ColumnRef ref = new ColumnRef(d.getFileId(), d.getColumnId());
-                if (applyReported(ref, d.getNumber(), storedDistinct, distinctTotals)) {
-                    changed.add(ref);
+                long difference = applyReported(ref, d.getNumber(), storedDistinct, distinctTotals);
+                if (difference > 0) {
+                    grew.add(ref);
+                } else if (difference < 0) {
+                    shrank.add(ref);
                 }
             }
-
-            return changed;
     }
 
     private HashSet<SharedPairRef> updateShared(
@@ -207,12 +226,30 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
                     new ColumnRef(i.getAFileId(), i.getAColumnId()),
                     new ColumnRef(i.getBFileId(), i.getBColumnId())
                 );
-                if (applyReported(pair, i.getNumber(), storedShared, sharedTotals)) {
+                long difference = applyReported(pair, i.getNumber(), storedShared, sharedTotals);
+                if (difference != 0) {
                     changed.add(pair);
+                    long total = sharedTotals.get(pair);
+                    if (total > 0 && total - difference <= 0) {
+                        setSharing(pair, true);
+                    } else if (total <= 0 && total - difference > 0) {
+                        setSharing(pair, false);
+                    }
                 }
             }
 
             return changed;
+    }
+
+    /** Records whether the pair's attributes share any value, in both directions of sharingTargets. */
+    private void setSharing(SharedPairRef pair, boolean sharing) {
+        if (sharing) {
+            sharingTargets.computeIfAbsent(pair.first(), k -> new HashSet<>()).add(pair.second());
+            sharingTargets.computeIfAbsent(pair.second(), k -> new HashSet<>()).add(pair.first());
+        } else {
+            sharingTargets.getOrDefault(pair.first(), new HashSet<>()).remove(pair.second());
+            sharingTargets.getOrDefault(pair.second(), new HashSet<>()).remove(pair.first());
+        }
     }
 
     private HashSet<FdRef> updateFdRefViolations(
@@ -233,7 +270,7 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
             }
 
             violationTotals.forEach((ref, violationCount) -> {
-                if (applyReported(ref, violationCount, storedRefViolations, fdViolationTotals)) {
+                if (applyReported(ref, violationCount, storedRefViolations, fdViolationTotals) != 0) {
                     changed.add(ref);
                 }
             });
@@ -247,18 +284,19 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
      * partition has never reported counts as 0, so the total stays the sum over every partition
      * without re-summing.
      *
-     * @return true if the value changed
+     * @return how much the total moved; 0 if the value didn't change
      */
-    private static <K> boolean applyReported(
+    private static <K> long applyReported(
         K key,
         int reported,
         HashMap<K, Integer> stored,
         HashMap<K, Long> totals) {
             Integer previous = stored.put(key, reported);
             long difference = (long) reported - (previous == null ? 0 : previous);
-            if (difference == 0) return false;
-            totals.merge(key, difference, Long::sum);
-            return true;
+            if (difference != 0) {
+                totals.merge(key, difference, Long::sum);
+            }
+            return difference;
     }
 
     /** An FD holds when no LHS value maps to more than one RHS value. */
@@ -285,20 +323,42 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         return flips;
     }
 
+    /**
+     * Rechecks the INDs a report can have flipped. A subseteq X holds when distinct(A) equals
+     * shared{A, X}, and shared never exceeds distinct. Every pair whose shared count changed is
+     * rechecked in both directions. For the rest, a change to distinct(A) matters only as follows:
+     * <ul>
+     *   <li>distinct(A) grew: shared{A, X} is now below it, so only the INDs that held can flip,
+     *       to violated — A's valid targets;</li>
+     *   <li>distinct(A) shrank: an IND can now hold where shared{A, X} equals the new count, so
+     *       the targets A shares a value with, plus its valid targets; if A is now empty it is
+     *       contained in every column. Targets are every catalog column: the catalog registers
+     *       before any data, so every reported attribute is in it.</li>
+     * </ul>
+     */
     private TreeMap<IndPairRef, Boolean> recheckInds(
-        HashSet<ColumnRef> changedDistinct,
+        HashSet<ColumnRef> distinctGrew,
+        HashSet<ColumnRef> distinctShrank,
         HashSet<SharedPairRef> changedShared) {
             TreeMap<IndPairRef, Boolean> flips = new TreeMap<>();
 
-            // A subseteq X reads distinct(A) and shared{A, X}, so a change to distinct(A) affects
-            // only checks with A as the source. Targets are every catalog column: the catalog
-            // registers before any data, so every reported attribute is in it.
-            List<ColumnRef> columns = catalog.columns();
-            for (ColumnRef source : changedDistinct) {
-                for (ColumnRef target : columns) {
-                    if (!source.equals(target)) {
-                        recheckInd(source, target, flips);
-                    }
+            for (ColumnRef source : distinctGrew) {
+                for (ColumnRef target : List.copyOf(validIndTargets.getOrDefault(source, new HashSet<>()))) {
+                    recheckInd(source, target, flips);
+                }
+            }
+
+            for (ColumnRef source : distinctShrank) {
+                Set<ColumnRef> targets = new HashSet<>();
+                if (distinctTotals.getOrDefault(source, 0L) == 0) {
+                    targets.addAll(catalog.columns());
+                } else {
+                    targets.addAll(validIndTargets.getOrDefault(source, new HashSet<>()));
+                    targets.addAll(sharingTargets.getOrDefault(source, new HashSet<>()));
+                }
+                targets.remove(source);
+                for (ColumnRef target : targets) {
+                    recheckInd(source, target, flips);
                 }
             }
 
@@ -330,6 +390,11 @@ public class PartitionSummaryServiceImpl extends PartitionSummaryServiceGrpc.Par
         IndPairRef ref = new IndPairRef(source.fileId(), source.columnId(), target.fileId(), target.columnId());
         if (setHolds(indRefs, ref, holds)) {
             flips.put(ref, holds);
+            if (holds) {
+                validIndTargets.computeIfAbsent(source, k -> new HashSet<>()).add(target);
+            } else {
+                validIndTargets.get(source).remove(target);
+            }
         }
     }
 

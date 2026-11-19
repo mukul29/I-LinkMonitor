@@ -6,6 +6,7 @@ import com.linkmonitor.kafka.consumer.handler.ucc.UccHandler;
 import com.linkmonitor.kafka.consumer.handler.ind.IndHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.junit.Test;
 
@@ -28,7 +29,7 @@ public class FrequencyProcessorIntegrationTest {
             Map<Long, Integer> violations = new HashMap<>();
             Map<Long, Integer> distinct = new HashMap<>();
             Map<AttrPair, Integer> intersection = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, violations, distinct, intersection);
+            WriteContext ctx = new WriteContext(store, violations, distinct, intersection, new HashMap<>(), new UnreportedChanges());
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
             CompositeTopicHandler composite = new CompositeTopicHandler(handlers);
@@ -110,7 +111,7 @@ public class FrequencyProcessorIntegrationTest {
             Map<Long, Integer> violations = new HashMap<>();
             Map<Long, Integer> distinct = new HashMap<>();
             Map<AttrPair, Integer> intersection = new HashMap<>();
-            WriteContext ctx = new WriteContext(store, violations, distinct, intersection);
+            WriteContext ctx = new WriteContext(store, violations, distinct, intersection, new HashMap<>(), new UnreportedChanges());
 
             TopicHandler<LinkEventProto.InvertedIndexDelta>[] handlers = new TopicHandler[]{new UccHandler(), new IndHandler()};
             CompositeTopicHandler composite = new CompositeTopicHandler(handlers);

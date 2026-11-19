@@ -6,6 +6,7 @@ import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -31,6 +32,7 @@ final class TestPartition implements AutoCloseable {
     final Map<Long, Integer> violations = new HashMap<>();
     final Map<Long, Integer> distinct = new HashMap<>();
     final Map<AttrPair, Integer> intersection = new HashMap<>();
+    final UnreportedChanges unreported = new UnreportedChanges();
     final WriteContext ctx;
 
     private final CompositeTopicHandler handler;
@@ -41,7 +43,7 @@ final class TestPartition implements AutoCloseable {
     TestPartition(TopicHandler<InvertedIndexDelta>... handlers) throws IOException, RocksDBException {
         this.store = new StateStore(
                 Files.createTempDirectory("ind-test-").toAbsolutePath().toString());
-        this.ctx = new WriteContext(store, violations, distinct, intersection);
+        this.ctx = new WriteContext(store, violations, distinct, intersection, new HashMap<>(), unreported);
         this.handler = new CompositeTopicHandler((TopicHandler[]) handlers);
     }
 

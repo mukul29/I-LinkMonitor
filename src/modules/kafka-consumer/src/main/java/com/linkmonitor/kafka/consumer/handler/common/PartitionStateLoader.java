@@ -9,11 +9,13 @@ import com.linkmonitor.kafka.consumer.MasterPartitionProto.FdViolation;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import org.apache.kafka.common.TopicPartition;
 import org.rocksdb.RocksDBException;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -174,5 +176,35 @@ public final class PartitionStateLoader {
         }
 
         return builder.build();
+    }
+
+    /**
+     * A partition summary holding only the entries changed since the partition's last report,
+     * with their current values. The master keeps the last value each partition reported for
+     * every entry, so the entries left out keep theirs.
+     */
+    public static AggregatedPartitionData buildIncrementalPartitionSummary(
+            TopicPartition tp,
+            Map<Long, Integer> violations,
+            Map<Long, Integer> distinct,
+            Map<AttrPair, Integer> intersection,
+            Map<FdPair, Integer> fdViolations,
+            UnreportedChanges changes) {
+        return buildPartitionSummary(
+                tp,
+                onlyKeys(violations, changes.uccViolations()),
+                onlyKeys(distinct, changes.distinct()),
+                onlyKeys(intersection, changes.intersections()),
+                onlyKeys(fdViolations, changes.fdViolations()));
+    }
+
+    /** The entries of {@code map} for {@code keys}; null stays null. */
+    private static <K> Map<K, Integer> onlyKeys(Map<K, Integer> map, Collection<K> keys) {
+        if (map == null) return null;
+        Map<K, Integer> subset = new HashMap<>();
+        for (K key : keys) {
+            subset.put(key, map.getOrDefault(key, 0));
+        }
+        return subset;
     }
 }

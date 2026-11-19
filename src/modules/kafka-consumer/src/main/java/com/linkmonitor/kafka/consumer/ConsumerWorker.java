@@ -6,6 +6,7 @@ import com.linkmonitor.kafka.consumer.handler.common.TopicHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
@@ -22,8 +23,6 @@ import org.rocksdb.RocksDBException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -51,9 +50,9 @@ public final class ConsumerWorker implements Runnable {
     private final Map<TopicPartition, Map<AttrPair, Integer>> intersectionMaps = new HashMap<>();
     private final Map<TopicPartition, Map<FdPair, Integer>> fdViolationMaps = new HashMap<>();
     private final PartitionSummaryClient summaryClient;
-    // Partitions whose state changed since their last report to the master, and when each
-    // partition was last reported.
-    private final Set<TopicPartition> unreported = new HashSet<>();
+    // Per partition: the counters changed since its last report to the master, and when it was
+    // last reported.
+    private final Map<TopicPartition, UnreportedChanges> unreportedChanges = new HashMap<>();
     private final Map<TopicPartition, Long> lastReportNanos = new HashMap<>();
     private final long reportIntervalNanos;
     private final HandlerFactory handlers;
@@ -121,11 +120,14 @@ public final class ConsumerWorker implements Runnable {
                             distinctMaps.put(tp, PartitionStateLoader.loadDistinct(store));
                             intersectionMaps.put(tp, PartitionStateLoader.loadIntersections(store));
                             fdViolationMaps.put(tp, PartitionStateLoader.loadFdViolations(store));
+                            unreportedChanges.put(tp, new UnreportedChanges());
                             long storedOffset = store.readOffset();
                             if (storedOffset != StateStore.NO_OFFSET) {
                                 consumer.seek(tp, storedOffset + 1);
                             }
-                            reportSummary(tp);
+                            // Every entry, whatever an earlier owner reported: later reports
+                            // only carry what changes.
+                            reportSummary(tp, true);
                         } catch (RocksDBException e) {
                             throw new RuntimeException("Failed to open state store at " + path, e);
                         }
@@ -137,9 +139,8 @@ public final class ConsumerWorker implements Runnable {
                     for (TopicPartition tp : partitions) {
                         // The next owner reports from the same store, but send what this worker
                         // has applied now rather than leave the master behind until then.
-                        if (unreported.remove(tp)) {
-                            reportQuietly(tp);
-                        }
+                        reportQuietly(tp);
+                        unreportedChanges.remove(tp);
                         lastReportNanos.remove(tp);
                         StateStore store = stores.remove(tp);
                         violationsMaps.remove(tp);
@@ -177,7 +178,7 @@ public final class ConsumerWorker implements Runnable {
                     try (WriteContext ctx = new WriteContext(store,
                             violationsMaps.get(tp),
                             distinctMaps.get(tp), intersectionMaps.get(tp),
-                            fdViolationMaps.get(tp))) {
+                            fdViolationMaps.get(tp), unreportedChanges.get(tp))) {
                         // All of a partition's records share its topic, so one handler serves them.
                         TopicHandler<?> handler = handlers.getHandler(tp.topic());
                         if (handler != null) {
@@ -209,7 +210,6 @@ public final class ConsumerWorker implements Runnable {
                             System.err.printf("[worker-%d] Kafka commit failed: %s%n", workerId, e.getMessage());
                         }
                     });
-                    unreported.addAll(commitMap.keySet());
                 }
                 reportDue(commitMap.keySet());
 
@@ -221,8 +221,7 @@ public final class ConsumerWorker implements Runnable {
 
         } finally {
             // Send whatever the master hasn't seen yet while the stores and client are still open.
-            unreported.forEach(this::reportQuietly);
-            unreported.clear();
+            unreportedChanges.keySet().forEach(this::reportQuietly);
             stores.values().forEach(StateStore::close);
             summaryClient.closeQuietly();
             consumer.close();
@@ -232,38 +231,53 @@ public final class ConsumerWorker implements Runnable {
     /**
      * Reports the partitions with changes the master hasn't seen: once the report interval has
      * passed since a partition's last report, or as soon as a poll brings it nothing new, so a
-     * partition that has caught up sends its final state at once. Each report holds the
-     * partition's full counts and the master keeps only the latest, so skipping the ones in
-     * between loses nothing; reports stay blocking, so they reach the master in order.
+     * partition that has caught up sends its final state at once. A report holds the current
+     * value of each entry changed since the partition's last report, and the master keeps every
+     * partition's last value per entry, so neither the entries left out nor the reports skipped
+     * in between lose anything; reports stay blocking, so they reach the master in order.
      *
      * @param polled the partitions this poll brought records for
      */
     private void reportDue(Set<TopicPartition> polled) {
         long now = System.nanoTime();
-        for (Iterator<TopicPartition> it = unreported.iterator(); it.hasNext(); ) {
-            TopicPartition tp = it.next();
+        for (TopicPartition tp : unreportedChanges.keySet()) {
             Long last = lastReportNanos.get(tp);
             if (!polled.contains(tp) || last == null || now - last >= reportIntervalNanos) {
-                it.remove();
                 reportQuietly(tp);
             }
         }
     }
 
+    /** Reports what changed in {@code tp} since its last report, if anything did. */
     private void reportQuietly(TopicPartition tp) {
-        if (!stores.containsKey(tp)) return;
+        UnreportedChanges changes = unreportedChanges.get(tp);
+        if (!stores.containsKey(tp) || changes == null || changes.isEmpty()) return;
         try {
-            reportSummary(tp);
+            reportSummary(tp, false);
         } catch (Exception e) {
             System.err.println(e.getMessage());
         }
     }
 
-    private void reportSummary(TopicPartition tp) {
-        var summary = PartitionStateLoader.buildPartitionSummary(
-                tp, violationsMaps.get(tp), distinctMaps.get(tp),
-                intersectionMaps.get(tp), fdViolationMaps.get(tp));
+    /** Reports every entry of {@code tp} ({@code full}), or only those changed since its last report. */
+    private void reportSummary(TopicPartition tp, boolean full) {
+        UnreportedChanges changes = unreportedChanges.get(tp);
+        var summary = full
+                ? PartitionStateLoader.buildPartitionSummary(
+                        tp,
+                        violationsMaps.get(tp),
+                        distinctMaps.get(tp),
+                        intersectionMaps.get(tp),
+                        fdViolationMaps.get(tp))
+                : PartitionStateLoader.buildIncrementalPartitionSummary(
+                        tp,
+                        violationsMaps.get(tp),
+                        distinctMaps.get(tp),
+                        intersectionMaps.get(tp),
+                        fdViolationMaps.get(tp),
+                        changes);
         summaryClient.report(summary);
+        changes.clear();
         lastReportNanos.put(tp, System.nanoTime());
     }
 }

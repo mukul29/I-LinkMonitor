@@ -7,6 +7,7 @@ import com.linkmonitor.kafka.consumer.handler.common.StateKeys;
 import com.linkmonitor.kafka.consumer.handler.fds.FdsHandler;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.Test;
@@ -38,7 +39,7 @@ public class HandlerFactoryTest {
         Map<Long, Integer> violations = new HashMap<>();
         Map<Long, Integer> distinct = new HashMap<>();
         Map<AttrPair, Integer> intersection = new HashMap<>();
-        try (WriteContext ctx = new WriteContext(store, violations, distinct, intersection)) {
+        try (WriteContext ctx = new WriteContext(store, violations, distinct, intersection, new HashMap<>(), new UnreportedChanges())) {
             long offset = 0;
             for (String value : values) {
                 byte[] raw = InvertedIndexDelta.newBuilder()

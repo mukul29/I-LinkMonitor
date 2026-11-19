@@ -8,6 +8,7 @@ import com.linkmonitor.kafka.consumer.handler.fds.FdsKeys;
 import com.linkmonitor.kafka.consumer.store.AttrPair;
 import com.linkmonitor.kafka.consumer.store.FdPair;
 import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
 import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -38,7 +39,7 @@ public class FdsHandlerTest {
 
         try {
             try (WriteContext ctx = new WriteContext(store, uccViolations,
-                    distinct, intersections, violations)) {
+                    distinct, intersections, violations, new UnreportedChanges())) {
                 dispatch(handler, ctx, row(1, 4, "x", 5, "one", false));
                 dispatch(handler, ctx, row(1, 4, "x", 5, "two", false));
                 assertEquals(1, (int) violations.get(new FdPair(1, 4, 5)));
@@ -77,7 +78,7 @@ public class FdsHandlerTest {
 
         try {
             try (WriteContext ctx = new WriteContext(store,
-                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations, new UnreportedChanges())) {
                 dispatch(handler, ctx, row(2, 1, "key", 2, "left", false));
                 dispatch(handler, ctx, row(2, 1, "key", 2, "right", false));
                 assertEquals(1, (int) violations.get(new FdPair(2, 1, 2)));
@@ -99,7 +100,7 @@ public class FdsHandlerTest {
 
         try {
             try (WriteContext ctx = new WriteContext(store,
-                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations, new UnreportedChanges())) {
                 dispatch(handler, ctx, row(1, 0, "s", 1, "x", false));
                 dispatch(handler, ctx, row(1, 0, "s", 1, "x", false));
                 dispatch(handler, ctx, row(1, 0, "s", 1, "y", false));
@@ -111,7 +112,7 @@ public class FdsHandlerTest {
             assertEquals(1, (int) violations.get(new FdPair(1, 0, 1)));
 
             try (WriteContext ctx = new WriteContext(store,
-                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations, new UnreportedChanges())) {
                 dispatch(handler, ctx, row(1, 0, "s", 1, "x", true));
                 dispatch(handler, ctx, row(1, 0, "s", 1, "x", true));
                 dispatch(handler, ctx, row(1, 0, "s", 1, "y", true));
@@ -135,7 +136,7 @@ public class FdsHandlerTest {
 
         try {
             try (WriteContext ctx = new WriteContext(store,
-                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                    new HashMap<>(), new HashMap<>(), new HashMap<>(), violations, new UnreportedChanges())) {
                 dispatch(handler, ctx, row(1, 0, "ab", 1, "c", false));
                 dispatch(handler, ctx, row(1, 0, "a", 1, "bc", false));
                 dispatch(handler, ctx, row(1, 0, "a", 1, "zz", false));
@@ -183,7 +184,7 @@ public class FdsHandlerTest {
                     records.add(new ConsumerRecord<>("debezium.fds", 0, offset++, "key", message.toByteArray()));
                 }
                 try (WriteContext ctx = new WriteContext(store,
-                        new HashMap<>(), new HashMap<>(), new HashMap<>(), violations)) {
+                        new HashMap<>(), new HashMap<>(), new HashMap<>(), violations, new UnreportedChanges())) {
                     if (prefetch) {
                         handler.prepareBatch(records, ctx);
                     }

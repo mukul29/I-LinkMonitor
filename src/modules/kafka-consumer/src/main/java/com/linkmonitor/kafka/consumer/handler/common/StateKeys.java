@@ -1,5 +1,7 @@
 package com.linkmonitor.kafka.consumer.handler.common;
 
+import com.linkmonitor.kafka.consumer.store.AttrPair;
+
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 
@@ -125,7 +127,7 @@ public final class StateKeys {
      * Sharing is symmetric, so one row serves both directions. {@code smaller} and
      * {@code larger} are the two attributes sorted by packed id, which is what makes the
      * key canonical — the same pair always lands on the same row whichever order the
-     * caller saw them in. {@link com.linkmonitor.kafka.consumer.store.AttrPair} does the
+     * caller saw them in. {@link AttrPair} does the
      * sorting; passing unsorted ids here would split one pair across two rows.
      */
     public static byte[] intersectionKey(long smaller, long larger) {

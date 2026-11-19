@@ -44,6 +44,10 @@ message FdViolation {
 // an attribute, so neither depends on the partition having heard of every attribute.
 // The master sums each across partitions; A subseteq B holds exactly when
 // distinct(A) == intersection(A, B).
+//
+// Every count is an absolute value. A report lists every entry when a consumer is
+// assigned the partition, and afterwards only the entries that changed since its
+// previous report; an entry a report leaves out keeps the value last reported.
 message AggregatedPartitionData {
   int32 partition_id = 1;
   repeated FileViolationSummary snapshot = 2;

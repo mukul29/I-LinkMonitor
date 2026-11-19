@@ -181,6 +181,37 @@ public class MasterAggregationTest {
         assertEquals(Set.of(A_IN_B, B_IN_A), service.validInds());
     }
 
+    /**
+     * After a delete, A's distinct count can drop until it equals what A shares with B, making
+     * A subseteq B hold again without any shared count changing.
+     */
+    @Test
+    public void inclusionHoldsAgainWhenOnlyTheSourceShrinks() {
+        PartitionSummaryServiceImpl service = newService();
+
+        // A = {x, y}, B = {x}
+        report(service, indCounts(0, 2, 1, 1));
+        assertEquals(Set.of(B_IN_A), service.validInds());
+
+        // y leaves A: A = {x}. Only distinct(A) changes.
+        report(service, partition(0).addDistinctSnapshot(distinct(A_COL, 1)));
+        assertEquals(Set.of(A_IN_B, B_IN_A), service.validInds());
+    }
+
+    /** A source that loses its last value holds nothing, so it is contained in every column. */
+    @Test
+    public void anEmptiedSourceIsContainedInEveryColumn() {
+        PartitionSummaryServiceImpl service = newService();
+
+        // A = {y}, B = {x}: they share nothing, so neither contains the other.
+        report(service, indCounts(0, 1, 1, 0));
+        assertEquals(Set.of(), service.validInds());
+
+        // y leaves A. Only distinct(A) changes.
+        report(service, partition(0).addDistinctSnapshot(distinct(A_COL, 0)));
+        assertEquals(Set.of(A_IN_B), service.validInds());
+    }
+
     @Test
     public void fdViolationsAreSummedAcrossPartitions() {
         PartitionSummaryServiceImpl service = newService();

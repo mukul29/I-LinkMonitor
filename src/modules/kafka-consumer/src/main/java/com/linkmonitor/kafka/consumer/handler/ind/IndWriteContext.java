@@ -121,6 +121,7 @@ public final class IndWriteContext {
     public void adjustDistinct(long attr, int delta) {
         distinct.put(attr, Math.max(0, distinct.getOrDefault(attr, 0) + delta));
         changedDistinct.add(attr);
+        ctx.unreported().addDistinct(attr);
     }
 
     /** Applies delta to how many values {@code a} and {@code b} share, floored at 0. */
@@ -128,6 +129,7 @@ public final class IndWriteContext {
         AttrPair pair = AttrPair.of(a, b);
         intersection.put(pair, Math.max(0, intersection.getOrDefault(pair, 0) + delta));
         changedIntersections.add(pair);
+        ctx.unreported().addIntersection(pair);
     }
 
     /**

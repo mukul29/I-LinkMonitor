@@ -136,6 +136,7 @@ public final class FdsWriteContext {
         FdPair pair = new FdPair(fileId, lhsColId, rhsColId);
         int updated = Math.max(0, violations.getOrDefault(pair, 0) + (isViolated ? 1 : -1));
         violations.put(pair, updated);
+        ctx.unreported().addFdViolation(pair);
         // Only read back by the startup scan in PartitionStateLoader, never through get().
         ctx.put(StateKeys.fdViolationKey(fileId, lhsColId, rhsColId), StateKeys.encodeInt(updated));
     }

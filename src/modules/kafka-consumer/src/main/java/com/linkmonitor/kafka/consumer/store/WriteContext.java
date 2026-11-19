@@ -8,7 +8,6 @@ import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -32,31 +31,30 @@ public final class WriteContext implements AutoCloseable {
     private final StateStore store;
     private final WriteBatch batch;
     private final Map<Long, Integer> violations;
+    private final UnreportedChanges unreported;
     private final FrequencyWriteContext frequencies;
     private final IndWriteContext ind;
     private final FdsWriteContext fds;
     private long offset = StateStore.NO_OFFSET;
 
+    /**
+     * @param unreported the partition's record of counters changed since its last report to the
+     *                   master; every counter change made through this context is added to it
+     */
     public WriteContext(
             StateStore store,
             Map<Long, Integer> violations,
             Map<Long, Integer> distinct,
             Map<AttrPair, Integer> intersection,
-            Map<FdPair, Integer> fdViolations) {
+            Map<FdPair, Integer> fdViolations,
+            UnreportedChanges unreported) {
         this.store = store;
         this.batch = new WriteBatch();
         this.violations = violations;
+        this.unreported = unreported;
         this.frequencies = new FrequencyWriteContext(this);
         this.ind = new IndWriteContext(this, distinct, intersection);
         this.fds = new FdsWriteContext(this, fdViolations);
-    }
-
-    public WriteContext(
-            StateStore store,
-            Map<Long, Integer> violations,
-            Map<Long, Integer> distinct,
-            Map<AttrPair, Integer> intersection) {
-        this(store, violations, distinct, intersection, new HashMap<>());
     }
 
     /** Reads a key from RocksDB. Writes staged in this batch are not visible until {@link #flush}. */
@@ -67,6 +65,11 @@ public final class WriteContext implements AutoCloseable {
     /** Many-key form of {@link #get}, in one RocksDB call; values come back in the keys' order. */
     public List<byte[]> multiGet(List<byte[]> keys) throws RocksDBException {
         return store.multiGet(keys);
+    }
+
+    /** The partition's counters changed since its last report; see {@link UnreportedChanges}. */
+    public UnreportedChanges unreported() {
+        return unreported;
     }
 
     /** The value counts UCC and IND share, for this batch. */

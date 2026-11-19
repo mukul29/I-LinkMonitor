@@ -2,9 +2,17 @@ package com.linkmonitor.kafka.consumer.handler;
 
 import com.linkmonitor.kafka.consumer.LinkEventProto;
 import com.linkmonitor.kafka.consumer.handler.common.*;
+import com.linkmonitor.kafka.consumer.store.AttrPair;
+import com.linkmonitor.kafka.consumer.store.StateStore;
+import com.linkmonitor.kafka.consumer.store.UnreportedChanges;
+import com.linkmonitor.kafka.consumer.store.WriteContext;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
@@ -31,7 +39,7 @@ public class CompositeTopicHandlerTest {
             }
 
             @Override
-            protected void handle(ConsumerRecord<String, LinkEventProto.InvertedIndexDelta> record, com.linkmonitor.kafka.consumer.store.WriteContext ctx) {
+            protected void handle(ConsumerRecord<String, LinkEventProto.InvertedIndexDelta> record, WriteContext ctx) {
                 uccCount.incrementAndGet();
                 assertEquals("v1", record.value().getValue());
             }
@@ -44,7 +52,7 @@ public class CompositeTopicHandlerTest {
             }
 
             @Override
-            protected void handle(ConsumerRecord<String, LinkEventProto.InvertedIndexDelta> record, com.linkmonitor.kafka.consumer.store.WriteContext ctx) {
+            protected void handle(ConsumerRecord<String, LinkEventProto.InvertedIndexDelta> record, WriteContext ctx) {
                 indCount.incrementAndGet();
                 assertEquals(7, record.value().getFileId());
             }
@@ -53,12 +61,18 @@ public class CompositeTopicHandlerTest {
         CompositeTopicHandler composite = new CompositeTopicHandler(new TopicHandler[] {uccStub, indStub});
 
         // Create a minimal WriteContext backed by a temp StateStore so FrequencyProcessor can run.
-        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("state-test-");
-        com.linkmonitor.kafka.consumer.store.StateStore store = new com.linkmonitor.kafka.consumer.store.StateStore(tmp.toAbsolutePath().toString());
-        java.util.Map<Long, Integer> violations = new java.util.HashMap<>();
-        java.util.Map<Long, Integer> distinct = new java.util.HashMap<>();
-        java.util.Map<com.linkmonitor.kafka.consumer.store.AttrPair, Integer> intersection = new java.util.HashMap<>();
-        try (com.linkmonitor.kafka.consumer.store.WriteContext ctx = new com.linkmonitor.kafka.consumer.store.WriteContext(store, violations, distinct, intersection)) {
+        Path tmp = Files.createTempDirectory("state-test-");
+        StateStore store = new StateStore(tmp.toAbsolutePath().toString());
+        Map<Long, Integer> violations = new HashMap<>();
+        Map<Long, Integer> distinct = new HashMap<>();
+        Map<AttrPair, Integer> intersection = new HashMap<>();
+        try (WriteContext ctx = new WriteContext(
+                store,
+                violations,
+                distinct,
+                intersection,
+                new HashMap<>(),
+                new UnreportedChanges())) {
             ConsumerRecord<String, byte[]> rawRecord = new ConsumerRecord<>("debezium.ucc_ind", 0, 5L, "v1", raw);
 
             composite.dispatch(rawRecord, ctx);
