@@ -13,6 +13,11 @@ public class WorkloadCommand {
     @Parameter(names = "--outputDir", description = "Where the workload goes; empty means a sibling of the input named <input>-workload")
     String outputDir = "";
 
+    @Parameter(names = "--hasHeader", arity = 1,
+            description = "Whether each input file's first line names its columns. If false, every line is data and "
+                    + "the columns are named Attr_1 ... Attr_n, as ddm-akka names them with --fileHasHeader false")
+    boolean hasHeader = true;
+
     @Parameter(names = "--deleteRate", description = "Fraction of inserted rows that get a matching delete later in the stream")
     double deleteRate = 0.1;
 

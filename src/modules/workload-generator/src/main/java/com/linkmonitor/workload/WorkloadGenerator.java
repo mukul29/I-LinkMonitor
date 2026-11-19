@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -55,6 +56,17 @@ public class WorkloadGenerator {
             .setQuote('"')
             .build();
 
+    // For files without a header line: every record is data.
+    private static final CSVFormat READ_FORMAT_NO_HEADER = CSVFormat.DEFAULT.builder()
+            .setDelimiter(DELIMITER)
+            .setQuote('"')
+            .build();
+
+    /** Name of the {@code index}-th (0-based) column of a file without a header, as ddm-akka names it. */
+    private static String generatedColumnName(int index) {
+        return "Attr_" + (index + 1);
+    }
+
     private static final CSVFormat WRITE_FORMAT = CSVFormat.DEFAULT.builder()
             .setDelimiter(DELIMITER)
             .setQuote('"')
@@ -82,23 +94,37 @@ public class WorkloadGenerator {
         // A record count is needed up front to clamp gaps against the rows remaining.
         // Parsing (rather than counting newlines) keeps this correct for quoted
         // fields that span lines; the extra pass is cheap next to writing the output.
-        long rowCount = countRecords(in);
+        CSVFormat readFormat = command.hasHeader ? READ_FORMAT : READ_FORMAT_NO_HEADER;
+        long rowCount = countRecords(in, readFormat);
 
         Random rng = new Random(command.seed + fileIndex);
         Map<Long, List<String[]>> pending = new HashMap<>();
         long inserts = 0, deletes = 0;
         int widestGap = 0;
 
-        try (CSVParser parser = CSVParser.parse(in, StandardCharsets.UTF_8, READ_FORMAT);
+        try (CSVParser parser = CSVParser.parse(in, StandardCharsets.UTF_8, readFormat);
              Writer writer = Files.newBufferedWriter(out, StandardCharsets.UTF_8);
              CSVPrinter printer = new CSVPrinter(writer, WRITE_FORMAT)) {
 
-            List<String> headers = parser.getHeaderNames();
-            for (String h : headers) {
-                if (OP_COLUMN.equalsIgnoreCase(h)) {
-                    throw new IllegalStateException(
-                            in + " already has an '" + OP_COLUMN + "' column — it looks like a "
-                            + "generated workload, not a source dataset.");
+            Iterator<CSVRecord> records = parser.iterator();
+            // Without a header line, the first record is data; it is read here only to learn
+            // how many columns to name, and handled first in the loop below.
+            CSVRecord first = null;
+            List<String> headers;
+            if (command.hasHeader) {
+                headers = parser.getHeaderNames();
+                for (String h : headers) {
+                    if (OP_COLUMN.equalsIgnoreCase(h)) {
+                        throw new IllegalStateException(
+                                in + " already has an '" + OP_COLUMN + "' column — it looks like a "
+                                + "generated workload, not a source dataset.");
+                    }
+                }
+            } else {
+                first = records.hasNext() ? records.next() : null;
+                headers = new ArrayList<>();
+                for (int i = 0; first != null && i < first.size(); i++) {
+                    headers.add(generatedColumnName(i));
                 }
             }
 
@@ -108,7 +134,9 @@ public class WorkloadGenerator {
             printer.printRecord(outHeader);
 
             long lineNo = 0;
-            for (CSVRecord rec : parser) {
+            while (first != null || records.hasNext()) {
+                CSVRecord rec = first != null ? first : records.next();
+                first = null;
                 lineNo++;
                 String[] values = rec.values();
 
@@ -148,8 +176,8 @@ public class WorkloadGenerator {
         printer.println();
     }
 
-    private static long countRecords(Path csv) throws IOException {
-        try (CSVParser parser = CSVParser.parse(csv, StandardCharsets.UTF_8, READ_FORMAT)) {
+    private static long countRecords(Path csv, CSVFormat format) throws IOException {
+        try (CSVParser parser = CSVParser.parse(csv, StandardCharsets.UTF_8, format)) {
             long n = 0;
             for (CSVRecord ignored : parser) n++;
             return n;
@@ -192,8 +220,8 @@ public class WorkloadGenerator {
 
         Files.createDirectories(output);
         System.out.printf("%n%s -> %s%n", input, output);
-        System.out.printf("deleteRate=%.3f  maxGap=%d rows  seed=%d%n%n",
-                command.deleteRate, command.maxGap, command.seed);
+        System.out.printf("hasHeader=%b  deleteRate=%.3f  maxGap=%d rows  seed=%d%n%n",
+                command.hasHeader, command.deleteRate, command.maxGap, command.seed);
 
         long totalRows = 0, totalInserts = 0, totalDeletes = 0;
         long start = System.nanoTime();
