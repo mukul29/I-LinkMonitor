@@ -34,25 +34,84 @@ for m in workload-generator kafka-master kafka-producer kafka-consumer; do
 done
 ```
 
-Each jar takes its settings as arguments; `--help` lists them with their defaults. Run jars from their module directory, since the default paths are relative to it.
+Each jar takes its settings as arguments; `--help` lists them with their defaults. Run jars from their module directory, since the default paths are relative to it. Every block below starts from the repository root.
+
+Once per dataset, turn `data/WDC` into `data/WDC-workload`:
 
 ```bash
-# Once per dataset: data/WDC -> data/WDC-workload
-cd src/modules/workload-generator && java -jar target/workload-generator.jar --inputDir ../../../data/WDC
+cd src/modules/workload-generator
+java -jar target/workload-generator.jar --inputDir ../../../data/WDC
+```
 
-# Kafka
-cd src/modules/kafka && docker compose up -d
+Start Kafka:
 
-# Then each in its own terminal, in this order
-cd src/modules/kafka-master   && java -jar target/master.jar
-cd src/modules/kafka-producer && java -jar target/producer.jar --dataDir ../../../data/WDC-workload
-cd src/modules/kafka-consumer && java -jar target/consumer.jar
-cd src/modules/frontend       && bun install && bun run dev    # http://localhost:5173
+```bash
+docker compose -f src/modules/kafka/docker-compose.yml up -d
+```
+
+Then each in its own terminal, in this order:
+
+```bash
+cd src/modules/kafka-master
+java -jar target/master.jar
+```
+
+```bash
+cd src/modules/kafka-producer
+java -jar target/producer.jar --dataDir ../../../data/WDC-workload
+```
+
+```bash
+cd src/modules/kafka-consumer
+java -jar target/consumer.jar
+```
+
+```bash
+cd src/modules/frontend
+bun install
+bun run dev    # http://localhost:5173
 ```
 
 The order matters: the master needs the catalog before any data arrives (the producer won't send without it), and the producer creates the topics with 6 partitions before the consumer subscribes. The frontend's settings go in `src/modules/frontend/.env` (template: `.env.example`).
 
-To run the consumer in Docker instead: `cd src/modules/kafka-consumer && docker compose up --build`. Its arguments are in `docker-compose.yml`, and its state lives in a Docker volume.
+To run the consumer in Docker instead: `docker compose -f src/modules/kafka-consumer/docker-compose.yml up --build`. Its arguments are in that `docker-compose.yml`, and its state lives in a Docker volume.
+
+## Running on several machines
+
+Kafka and the master run on one machine; consumers can run on any. Start Kafka with `LAN_HOST` set to its machine's network address, which the broker then advertises to other machines (by default it advertises `localhost`):
+
+```bash
+LAN_HOST=192.168.0.17 docker compose -f src/modules/kafka/docker-compose.yml up -d
+```
+
+Clients on that machine use `localhost:9092`, others `<LAN_HOST>:9094`. Changing `LAN_HOST` recreates the container and drops the topics.
+
+A partition's state stays with the consumer that read it, so each consumer reads a fixed `--partitionRange`. The ranges must cover every partition without overlap; the producer's `--partitions` sets the count only for topics it creates. For 24 partitions on two machines:
+
+```bash
+# On the Kafka machine
+cd src/modules/kafka-consumer
+java -jar target/consumer.jar --threads 12 --partitionRange 0-11
+```
+
+```bash
+# On the other machine
+cd src/modules/kafka-consumer
+java -jar target/consumer.jar --threads 12 --partitionRange 12-23 --bootstrapServers <LAN_HOST>:9094 --masterHost <LAN_HOST>
+```
+
+The Kafka machine must accept connections on ports 9094 (Kafka) and 50051 (master). `scripts/reset.sh` clears only its own machine's consumer state; elsewhere, delete `src/modules/kafka-consumer/state` before the next run.
+
+### Kafka and the master under WSL2
+
+Incoming connections stop at Windows unless forwarded into WSL. In an administrator PowerShell:
+
+```powershell
+wsl hostname -I                     # WSL's internal address, e.g. 172.x.x.x
+netsh interface portproxy add v4tov4 listenport=9094 listenaddress=0.0.0.0 connectport=9094 connectaddress=<WSL address>
+netsh interface portproxy add v4tov4 listenport=50051 listenaddress=0.0.0.0 connectport=50051 connectaddress=<WSL address>
+New-NetFirewallRule -DisplayName "LinkMonitor" -Direction Inbound -Protocol TCP -LocalPort 9094,50051 -Action Allow
+```
 
 ## Resetting between runs
 
