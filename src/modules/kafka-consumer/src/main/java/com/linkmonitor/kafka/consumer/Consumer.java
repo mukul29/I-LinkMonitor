@@ -7,6 +7,9 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.TopicPartition;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -48,6 +51,15 @@ public class Consumer {
         List<String> topics = List.copyOf(handlers.topics());
         List<List<TopicPartition>> assignments = dealPartitions(command, topics);
         int numWorkers = assignments.size();
+
+        // RocksDB creates a store's own directory but not its parents, so stateDir must exist
+        // before the workers open their stores in it.
+        try {
+            Files.createDirectories(Path.of(command.stateDir));
+        } catch (IOException e) {
+            System.out.printf("Could not create --stateDir %s: %s%n", command.stateDir, e);
+            System.exit(1);
+        }
 
         System.out.printf("Starting %d consumer worker(s) for %s on %s, partitions %s (group=%s, stateDir=%s, master=%s:%d)%n",
                 numWorkers, profiled, topics,
