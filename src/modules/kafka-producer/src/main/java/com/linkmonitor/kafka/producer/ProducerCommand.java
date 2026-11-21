@@ -31,6 +31,12 @@ public class ProducerCommand {
             description = "Partitions for each topic the producer creates; existing topics are left as they are")
     int partitions = 6;
 
+    @Parameter(names = "--catalogOnly",
+            description = "Register the catalog with the master and exit without sending any data, for a master "
+                    + "started while the topics already hold the data. Give the --dataDir, --dependencies and "
+                    + "--partitions the data was sent with, so the catalog matches it")
+    boolean catalogOnly;
+
     @Parameter(names = "--masterHost",
             description = "Host of the master's gRPC server, which must accept the catalog before any data is sent")
     String masterHost = "localhost";

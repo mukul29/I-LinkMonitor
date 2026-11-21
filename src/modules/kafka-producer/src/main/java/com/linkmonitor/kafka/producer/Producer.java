@@ -270,6 +270,13 @@ public class Producer {
             }
             return;
         }
+        if (command.catalogOnly) {
+            System.out.println("[producer] catalog registered; --catalogOnly, so no data is sent");
+            for (TableStream s : streams) {
+                try { s.close(); } catch (IOException ignore) {}
+            }
+            return;
+        }
 
         List<String> topics = new ArrayList<>();
         if (sendUccInd) topics.add(TOPIC_UCC_IND);
