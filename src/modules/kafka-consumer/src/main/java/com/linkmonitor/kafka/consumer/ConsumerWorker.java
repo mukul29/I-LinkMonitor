@@ -182,10 +182,9 @@ public final class ConsumerWorker implements Runnable {
 
                 if (!commitMap.isEmpty()) {
                     // The batch and its offset are already in RocksDB, which is where a restart
-                    // resumes from. Kafka's committed offset is only the fallback for a store with
-                    // no offset, and what lag is measured against, so the commit is sent without
-                    // waiting for the broker; its reply is handled during a later poll, and
-                    // close() waits for any still pending.
+                    // resumes from. Kafka's committed offset is only what lag is measured
+                    // against, so the commit is sent without waiting for the broker; its reply is
+                    // handled during a later poll, and close() waits for any still pending.
                     consumer.commitAsync(commitMap, (offsets, e) -> {
                         if (e != null) {
                             System.err.printf("[worker-%d] Kafka commit failed: %s%n", workerId, e.getMessage());
@@ -232,8 +231,9 @@ public final class ConsumerWorker implements Runnable {
 
     /**
      * Opens {@code tp}'s state store and loads its counts, resumes reading after the last offset
-     * the store applied, and reports every entry: the master may be new, or may hold what this
-     * worker reported before it restarted, and later reports only carry what changes.
+     * the store applied (or from the partition's start if it has none), and reports every entry:
+     * the master may be new, or may hold what this worker reported before it restarted, and later
+     * reports only carry what changes.
      */
     private void open(TopicPartition tp) {
         String path = stateDir + "/" + tp.topic() + "-" + tp.partition();
@@ -249,6 +249,10 @@ public final class ConsumerWorker implements Runnable {
             long storedOffset = store.readOffset();
             if (storedOffset != StateStore.NO_OFFSET) {
                 consumer.seek(tp, storedOffset + 1);
+            } else {
+                // A store with no offset holds no counts, so the partition is read from its start,
+                // never from a committed offset an earlier run left in Kafka.
+                consumer.seekToBeginning(List.of(tp));
             }
             reportSummary(tp, true);
         } catch (RocksDBException e) {
