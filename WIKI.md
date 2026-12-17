@@ -91,9 +91,9 @@ flowchart LR
 ### 5.1 Shared Execution Pipeline (`Workload → Producer → Kafka → Consumer → Master → Frontend`)
 
 0. **Workload Generator — Deterministic Insert/Delete Streams**
-   - **Logic:** Converts raw semicolon-separated CSVs into replayable Change Data Capture (CDC) logs prefixed with `op=i` (insert) and `op=d` (delete). Every scheduled delete is emitted strictly at least 1 row *after* its matching insert, controlled by a random seed.
-   - **Why / How It Helps:** Lets us benchmark and debug streaming inserts/deletes reproducibly on any machine or batch size.
-   - **Implementation:** [`WorkloadGenerator#generate`](src/modules/workload-generator/src/main/java/com/linkmonitor/workload/WorkloadGenerator.java#L92-L103)
+   - **Logic:** Converts raw semicolon-separated CSVs (`;`) into self-contained, double-quoted Change Data Capture (CDC) logs (`QuoteMode.ALL`) by prepending a leading **`op`** column (`"op";"Col1";"Col2";...`). Each row is written as an **insert (`"i"`)**, and a fraction `--deleteRate` (default `0.1`, or `0` for insert-only runs like `TPCH-inserts`) is scheduled as a matching **delete (`"d"`)** carrying the full row `1` to `--maxGap` (`500,000`) rows later (clamped within EOF), controlled by `--seed` (`42`). Headerless files (`--hasHeader false`) receive generated column names `Attr_1 ... Attr_n`. When the Producer's `TableStream` reads the workload, it strips `op` (so `op` is never profiled as a data column) and converts `"i" → +1` / `"d" → -1` (for `InvertedIndexDelta`) or `is_delete = false / true` (for `FdRecord`).
+   - **Why / How It Helps:** Carrying the full row in `"d"` records keeps the Producer stateless, deterministic seeding makes every run reproducible across batch sizes, and separating `op` from schema columns keeps dependency candidates clean.
+   - **Implementation:** [`WorkloadGenerator#generate`](src/modules/workload-generator/src/main/java/com/linkmonitor/workload/WorkloadGenerator.java#L92-L162) · [`TableStream`](src/modules/kafka-producer/src/main/java/com/linkmonitor/kafka/producer/TableStream.java#L53-L92)
 
 1. **Producer — Catalog Registration & Round-Robin Batching**
    - **Logic:** Before sending data, the Producer registers all file names, column names, integer IDs, and selected `--dependencies` with the Master over gRPC (`CatalogServiceImpl`). It then creates the required Kafka topics (`--partitions`, default `6`) and streams all CSV files in **round-robin** batches (`--batchSize`, default `1000`).
@@ -215,13 +215,17 @@ done
 ```
 
 ### 6.2 Generate Workload (once per dataset)
-Place your semicolon-separated CSV dataset inside `data/<dataset_name>/` (or any directory), then convert it into an insert/delete workload (outputs to `<path_to_raw_csv_dir>-workload` by default, or set `--outputDir`):
+Place your semicolon-separated CSV dataset inside `data/<dataset_name>/` (or any directory), then convert it into an insert/delete workload. Each output row starts with a prepended **`"op"`** column (**`"i"`** = insert, **`"d"`** = delete with full row). Outputs go to `<path_to_raw_csv_dir>-workload` by default (override with `--outputDir`):
 ```bash
 cd src/modules/workload-generator
 java -jar target/workload-generator.jar --help
 java -jar target/workload-generator.jar --inputDir <path_to_raw_csv_dir>
-# Example: --inputDir ../../../data/<dataset_name>
+# Example (WDC with default 10% deletes):
+#   java -jar target/workload-generator.jar --inputDir ../../../data/WDC
+# Example (inserts-only workload like TPCH-inserts):
+#   java -jar target/workload-generator.jar --inputDir <path_to_raw_tpch_dir> --deleteRate 0 --outputDir ../../../data/TPCH-inserts
 ```
+- **Useful Flags:** `--deleteRate` (default `0.1`), `--maxGap` (default `500000` rows), `--seed` (default `42`), `--hasHeader` (default `true`).
 
 ### 6.3 Start Kafka (Docker)
 ```bash
@@ -301,21 +305,71 @@ java -jar target/consumer.jar --threads <num_threads> --stopWhenCaughtUp
 
 ---
 
-## 7. Results *(Benchmark Plan — Pending Execution)*
+## 7. Results
 
-Experiments will measure throughput, end-to-end latency, and RocksDB/gRPC overhead across **single-system thread scaling** and **multi-system LAN scaling**.
+### 7.1 Single-System Evaluation (`TPCH-inserts`, 16 Partitions)
 
-### 7.1 Single System — 3 Thread Configurations
-| Setup | Consumer Threads | Partitions | Throughput (msg/s) | End-to-End Time (s) | RocksDB Flush Avg (ms) | Notes |
+- **Testbed:** Intel Core i7-10875H @ 2.30 GHz (8 cores / 16 threads), 16 GB RAM.
+- **Dataset:** `TPCH-inserts` (`2,860,030` row inserts across 7 tables, `0` deletes, `batchSize = 1,000`, `16` Kafka partitions) — generated via `workload-generator.jar` with `--deleteRate 0` (every row tagged `op="i"`).
+- **Memory Isolation:** Due to the `16 GB` RAM constraint (each partition opens a `256 MB` RocksDB block cache), **UCC**, **IND**, and **FD** were benchmarked one dependency type at a time via `--dependencies`.
+
+#### Execution Protocol (Reproducibility)
+First, `TPCH-inserts` was generated from raw TPC-H CSVs using `workload-generator.jar` (same tool used for datasets like `WDC`, with `--deleteRate 0` for inserts-only). Then each dependency type followed the same reset-and-replay loop (using `--catalogOnly` between thread counts so `UCC` and `IND` reused the exact same `debezium.ucc_ind` messages in Kafka):
+```bash
+# Step 0 (once per dataset): Generate workload CSVs with leading "op" column ("i" = insert, "d" = delete)
+cd src/modules/workload-generator
+java -jar target/workload-generator.jar --inputDir <path_to_raw_tpch_dir> --deleteRate 0 --outputDir ../../../data/TPCH-inserts
+
+# Clean start from repo root (before switching Kafka topic UCC/IND -> FD)
+cd ../../..
+./scripts/reset.sh
+docker compose -f src/modules/kafka/docker-compose.yml up -d
+
+# Terminal 1 (from repo root): Master (restart between every consumer run)
+cd src/modules/kafka-master && java -jar target/master.jar
+
+# Terminal 2 (from repo root): Producer (run once per topic, then add --catalogOnly for thread reruns & IND)
+cd src/modules/kafka-producer
+java -jar target/producer.jar --dataDir ../../../data/TPCH-inserts --dependencies <UCC|IND|FD> --partitions 16
+
+# Terminal 3 (from repo root): Consumer (wipe state before each run to seek back to offset 0)
+rm -rf src/modules/kafka-consumer/state/*
+cd src/modules/kafka-consumer
+java -jar target/consumer.jar --threads <1|8|16> --stopWhenCaughtUp
+```
+
+#### Producer Replay Summary
+| Topic / Run | Source Ops | Kafka Messages Emitted | Elapsed (s) | Producer Throughput |
+| --- | --- | --- | --- | --- |
+| **UCC / IND (`debezium.ucc_ind`)** | `2,860,030` inserts | `15,955,658` `InvertedIndexDelta` | `27.1 s` | `105,530 ops/s` \| `588,735 msgs/s` |
+| **FD (`debezium.fds`)** | `2,860,030` inserts | `32,570,115` `FdRecord` | `118.0 s` | `24,228 ops/s` \| `275,907 msgs/s` |
+
+#### Consumer Scaling Results (1 vs. 8 vs. 16 Threads)
+*Active time = first record received to last record processed; Total time = consumer start to `--stopWhenCaughtUp` exit (includes 10 caught-up polls).*
+
+| Dependency | Threads | Partitions / Thread | Active Time (s) | Total Time (s) | Consumer Throughput *(Active)* | Speedup vs. 1T |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Config 1** | `1` | 6 | *TBD* | *TBD* | *TBD* | Baseline single-thread |
-| **Config 2** | `3` | 6 | *TBD* | *TBD* | *TBD* | 2 partitions/thread |
-| **Config 3** | `6` | 6 | *TBD* | *TBD* | *TBD* | 1 partition/thread |
+| **Unary UCC** | `1` | 16 | `102.3 s` | `109.8 s` | `155,969 msgs/s` (`27,957 ops/s`) | `1.00×` |
+| **Unary UCC** | `8` | 2 | `38.2 s` | `45.0 s` | `417,687 msgs/s` (`74,870 ops/s`) | `2.68×` |
+| **Unary UCC** | `16` | 1 | `29.5 s` | `36.6 s` | `540,870 msgs/s` (`96,950 ops/s`) | **`3.47×`** |
+| **Unary IND** | `1` | 16 | `230.5 s` | `239.0 s` | `69,222 msgs/s` (`12,408 ops/s`) | `1.00×` |
+| **Unary IND** | `8` | 2 | `52.2 s` | `59.3 s` | `305,664 msgs/s` (`54,790 ops/s`) | `4.42×` |
+| **Unary IND** | `16` | 1 | `41.7 s` | `48.9 s` | `382,630 msgs/s` (`68,586 ops/s`) | **`5.53×`** |
+| **Unary FD** | `1` | 16 | `2,994.8 s` | `3,025.6 s` | `10,876 msgs/s` (`955 ops/s`) | `1.00×` |
+| **Unary FD** | `8` | 2 | `763.5 s` | `779.3 s` | `42,659 msgs/s` (`3,746 ops/s`) | `3.92×` |
+| **Unary FD** | `16` | 1 | `651.2 s` | `663.4 s` | `50,016 msgs/s` (`4,392 ops/s`) | **`4.60×`** |
 
-### 7.2 Multi-System — Local Network (LAN)
-| Setup | Machines | Threads / Machine | Partition Split | Throughput (msg/s) | End-to-End Time (s) | Network / gRPC Overhead |
+#### Key Observations
+- **Strong Multi-Core Scaling (`1 → 8` threads):** Scaling across the 8 physical cores delivers `2.68×` (UCC), `4.42×` (IND), and `3.92×` (FD) speedup.
+- **Hyper-Threading Gain (`8 → 16` threads):** Pushing to 16 threads (1 partition/thread) adds another `17%–29%` speedup (`3.47×` UCC, `5.53×` IND, `4.60×` FD overall), bounded by SMT sharing and concurrent RocksDB disk/compaction I/O.
+- **Why FD Is Heavier Than UCC/IND:** FD emits `2.04×` more Kafka messages (`32.57M` vs. `15.96M`), and each `FdRecord` updates RocksDB pair + distinct keys for *every* `(lhs → rhs)` column pair in that row (e.g., up to 15 RHS pairs per column in 16-column `lineitem`).
+
+---
+
+### 7.2 Multi-System — Local Network (LAN) *(Pending Execution)*
+| Setup | Machines | Threads / Machine | Partition Split | Throughput (msg/s) | Active / Total Time (s) | Network / gRPC Overhead |
 | --- | --- | --- | --- | --- | --- | --- |
-| **LAN Run 1** | 2 | *TBD* | `0-11` / `12-23` | *TBD* | *TBD* | *TBD* |
+| **LAN Run 1** | 2 | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 | **LAN Run 2** | 3 | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
 ---
@@ -323,9 +377,19 @@ Experiments will measure throughput, end-to-end latency, and RocksDB/gRPC overhe
 ## 8. Conclusion and Future Work
 
 ### Conclusion
-**I-LinkMonitor** shows that Big Data profiling (Unary UCC, IND, and FD) can run incrementally over live insert/delete streams without full table rescans. Key-coherent Kafka partitioning, compact Protobuf/gRPC messaging, RocksDB batch prefetching, and delta-based Master aggregation keep per-partition work independent while maintaining an accurate global view in the React UI.
+**I-LinkMonitor** shows that Big Data profiling (Unary UCC, IND, and FD) can run incrementally over live streams without full table rescans. On `2.86M` TPC-H operations, partition-parallel processing scales up to **`3.47×` (UCC)**, **`5.53×` (IND)**, and **`4.60×` (FD)** on a single 8-core/16-thread machine, while key-coherent Kafka partitioning, compact Protobuf/gRPC messaging, and RocksDB batch prefetching keep every partition isolated and accurate.
 
 ### Future Work
-- **Team Lead Alignment:** Gather feedback and next-stage priorities from the Team Lead.
-- **Benchmark Execution:** Run the 3 single-system thread setups and multi-system LAN experiments to populate Section 7.
-- **Extended Profiling:** Explore *n*-ary (multi-column) dependencies and Master state checkpointing/recovery.
+
+- **Beyond Unary (*n*-ary / Composite Dependencies):**
+  - **Composite UCCs & FDs (`{A, B}`, `{A, B} → C`):** Move from single-column checks to lattice-based multi-column discovery (e.g., composite keys like `(L_ORDERKEY, L_LINENUMBER)` in TPC-H `lineitem`), pruning supersets once a minimal rule holds and expanding only when violations appear.
+  - **Composite INDs (`(A, B) ⊆ (C, D)`):** Key Kafka messages by hashed multi-column tuple strings to discover composite foreign keys incrementally without cross-partition joins.
+  - **Approximate / Relaxed Profiling:** Track violation counts (`> 0`) to surface *near*-dependencies (e.g., `99.9%` valid FDs/UCCs) on noisy real-world Big Data streams.
+- **System & Performance Optimizations (From Codebase & Benchmark Analysis):**
+  - **Shared RocksDB Block Cache (`StateStore.java`):** Currently every topic partition allocates an independent `256 MB` `LRUCache` (`2 × P` caches when running all 3 dependencies). Sharing one process-wide `LRUCache` + adding a `--blockCacheMb` flag would allow **UCC + IND + FD** to run concurrently within `16 GB` RAM.
+  - **Accelerating FD Throughput (`651.2 s` at 16T):** Apply producer-side batch folding to `FdRecord` (similar to `InvertedIndexDelta`), skip already-broken `(lhs → rhs)` pairs on append-only streams (`deleteRate = 0`), and consider column-pair pruning.
+  - **Topic-Scoped Master State (`PartitionSummaryServiceImpl.java`):** Key `partitionStates` by `(topic, partitionId)` rather than `partitionId` alone so `debezium.ucc_ind` and `debezium.fds` can scale with independent partition counts.
+- **Experiments, Production CDC & Team Lead Alignment:**
+  - **Team Lead Review:** Align on research priorities (e.g., *n*-ary expansion vs. RocksDB/FD optimization) with the Team Lead.
+  - **Remaining Benchmarks:** Execute the **multi-system LAN tests** (Section 7.2) and **mixed insert/delete runs** (`--deleteRate 0.2`) to measure violation recovery under churn.
+  - **Master Checkpointing & Live Debezium CDC:** Persist Master snapshots for crash recovery and plug live database CDC streams (PostgreSQL/MySQL via Debezium) directly into the existing Kafka topics.
