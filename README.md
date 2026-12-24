@@ -69,8 +69,10 @@ java -jar target/consumer.jar
 ```bash
 cd src/modules/frontend
 bun install
-bun run dev    # http://localhost:5173
+bun run dev
 ```
+
+Once Vite starts, open [http://localhost:5173](http://localhost:5173) in your browser. If Vite selects a different port, use the local URL it prints.
 
 The order matters: the master needs the catalog before any data arrives (the producer won't send without it), and the producer creates the topics with 6 partitions before the consumer subscribes. The frontend's settings go in `src/modules/frontend/.env` (template: `.env.example`).
 
@@ -115,8 +117,10 @@ New-NetFirewallRule -DisplayName "LinkMonitor" -Direction Inbound -Protocol TCP 
 
 ## Resetting between runs
 
+The reset script deletes the project's Kafka topics and clears local consumer state.
+
 ```bash
-./scripts/reset.sh    # deletes the Kafka topics and the consumer's state
+./scripts/reset.sh
 ```
 
 Then stop the master and start again from the master in the order above. The consumer group needs no reset: the recreated topics start at offset 0, and the consumer reads from the earliest offset.
